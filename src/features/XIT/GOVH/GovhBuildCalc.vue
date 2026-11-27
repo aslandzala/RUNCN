@@ -42,7 +42,8 @@ const levels = ref<Record<string, number>>(
   Object.fromEntries(SCALABLE_BUILDINGS.map(building => [building.code, 0])),
 );
 const warehouseLevel = ref(0);
-const warehouseStart = ref(0);
+// 仓库当前等级来自 WAR 窗口：读不到时为 undefined（表格显示「—」），按 0 参与计算。
+const warehouseStart = ref<number | undefined>(undefined);
 // 起点：默认「当前等级」——政府已经建好的等级不重复算材料；切成「0 级」就是规划全新星球。
 const fromCurrent = ref(true);
 
@@ -56,7 +57,7 @@ const startLevels = computed<Record<string, number>>(() => {
   );
 });
 
-const warehouseStartLevel = computed(() => (fromCurrent.value ? warehouseStart.value : 0));
+const warehouseStartLevel = computed(() => (fromCurrent.value ? (warehouseStart.value ?? 0) : 0));
 
 // 读到的当前等级直接作为目标下限：打开面板先看到「现状（0 材料）」，
 // 把某一项往上调才产生增量材料。
@@ -120,6 +121,7 @@ let warehouseSeq = 0;
 
 async function loadWarehouseLevel() {
   const planet = selectedPlanet.value.trim();
+  warehouseStart.value = undefined;
   if (planet === '') {
     return;
   }
@@ -205,7 +207,6 @@ function normalizeLevels() {
     warehouseStartLevel.value,
     clampInt(warehouseLevel.value, WAREHOUSE_MAX_LEVEL),
   );
-  warehouseStart.value = clampInt(warehouseStart.value, WAREHOUSE_MAX_LEVEL);
 }
 
 // ── 行星项目建成状态 ──
@@ -318,8 +319,6 @@ const totalWeight = computed(() => rows.value.reduce((sum, row) => sum + row.wei
 const totalVolume = computed(() => rows.value.reduce((sum, row) => sum + row.volume, 0));
 const pricedCount = computed(() => rows.value.filter(row => row.price !== undefined).length);
 const isEmpty = computed(() => rows.value.length === 0);
-
-const warehouseCapacity = computed(() => warehouseLevel.value * WAREHOUSE_CAPACITY_PER_LEVEL);
 
 async function refreshPrices() {
   priceNonce.value++;
@@ -530,19 +529,11 @@ onUnmounted(() => {
         <tr>
           <td>WAR · 仓库</td>
           <td :class="$style.hintCell">
-            每级 +{{ WAREHOUSE_CAPACITY_PER_LEVEL }} · 当前容量 {{ warehouseCapacity }}
+            可租单元 · 每单元 {{ WAREHOUSE_CAPACITY_PER_LEVEL }} t / m³
             <template v-if="warehouseReading"> · 读取中…</template>
           </td>
-          <td :class="$style.num">
-            <input
-              v-model.lazy="warehouseStart"
-              type="number"
-              min="0"
-              :max="WAREHOUSE_MAX_LEVEL"
-              :class="$style.levelInput"
-              :disabled="!fromCurrent"
-              data-govh-build-warehouse-start
-              @change="normalizeLevels" />
+          <td :class="$style.num" data-govh-build-warehouse-start>
+            {{ fromCurrent ? (warehouseStart ?? '—') : 0 }}
           </td>
           <td :class="$style.num">
             <input
