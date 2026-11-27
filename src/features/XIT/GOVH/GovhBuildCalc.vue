@@ -356,6 +356,20 @@ function resetAll() {
 // ── 按人口与满足度推荐配置 ──
 // 成本口径：这一级所需材料的本地买价合计；缺报价的物料按 1 计价，只用于相对排序。
 const recommendNote = ref('');
+// 点击反馈：dark 与 primary 的视觉差异足够明显，按一下亮 1.2 秒再回退，
+// 避免「按了没反应」的错觉（游戏按钮本身没有 :active 态）。
+const recommendPulse = ref(false);
+let recommendTimer: ReturnType<typeof setTimeout> | undefined;
+
+function pulseRecommend() {
+  recommendPulse.value = true;
+  if (recommendTimer !== undefined) {
+    clearTimeout(recommendTimer);
+  }
+  recommendTimer = setTimeout(() => {
+    recommendPulse.value = false;
+  }, 1200);
+}
 
 function stepCost(code: string, from: number, to: number): number {
   const building = SCALABLE_BUILDINGS.find(item => item.code === code);
@@ -370,6 +384,7 @@ function stepCost(code: string, from: number, to: number): number {
 }
 
 function applyRecommend() {
+  pulseRecommend();
   const snapshot = props.snapshot;
   if (!snapshot) {
     info.value = '先在上方选择政府 / 星球，读到人口数据后才能推荐。';
@@ -407,6 +422,9 @@ watch(
 
 onUnmounted(() => {
   disposed.value = true;
+  if (recommendTimer !== undefined) {
+    clearTimeout(recommendTimer);
+  }
 });
 </script>
 
@@ -487,7 +505,11 @@ onUnmounted(() => {
       <SectionHeader
         >基础设施建筑与仓库（{{ fromCurrent ? '当前等级起' : '0 级起' }}）</SectionHeader
       >
-      <PrunButton dark data-govh-build-recommend @click="applyRecommend">
+      <PrunButton
+        :primary="recommendPulse"
+        :dark="!recommendPulse"
+        data-govh-build-recommend
+        @click="applyRecommend">
         按人口与满足度推荐
       </PrunButton>
     </div>
@@ -633,7 +655,8 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 0.35rem;
   padding: 0.25rem 0.5rem;
-  font-size: 0.92em;
+  /* 全页字号统一放大 1 号：其余元素都用 em 相对这里，改一处整页跟着变。 */
+  font-size: calc(0.92em + 1px);
 }
 
 .lead {
@@ -665,7 +688,7 @@ onUnmounted(() => {
 }
 
 .recommendNote {
-  font-size: 0.85em;
+  font-size: 1em;
   opacity: 0.7;
 }
 
@@ -713,7 +736,7 @@ onUnmounted(() => {
   align-items: baseline;
   justify-content: space-between;
   gap: 0.5rem;
-  font-size: 0.85em;
+  font-size: 0.92em;
   opacity: 0.75;
 }
 
@@ -732,11 +755,6 @@ onUnmounted(() => {
 }
 
 .statusMissing {
-  opacity: 0.7;
-}
-
-.projectMats {
-  font-size: 0.85em;
   opacity: 0.7;
 }
 
@@ -811,7 +829,7 @@ onUnmounted(() => {
 }
 
 .hintCell {
-  font-size: 0.88em;
+  font-size: 1em;
   opacity: 0.65;
 }
 
@@ -826,12 +844,12 @@ onUnmounted(() => {
 }
 
 .note {
-  font-size: 0.85em;
+  font-size: 0.92em;
   opacity: 0.6;
 }
 
 .info {
-  font-size: 0.85em;
+  font-size: 0.92em;
   opacity: 0.75;
 }
 </style>
