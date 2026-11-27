@@ -160,11 +160,12 @@ watch(
   { immediate: true },
 );
 const destination = ref(props.defaultPlanet ?? '');
-// 主面板切政府/星球时同步送货星球，但只在用户还没自己填过的时候覆盖。
+// 送货星球跟着顶部选的政府走：星球变了就覆盖；同一星球重读快照（next === prev）不动它，
+// 免得把用户手填的值冲掉。
 watch(
   () => props.defaultPlanet,
-  next => {
-    if (next && destination.value.trim() === '') {
+  (next, prev) => {
+    if (next && next !== prev) {
       destination.value = next;
     }
   },
@@ -451,7 +452,7 @@ onUnmounted(() => {
       </Active>
     </div>
 
-    <SectionHeader>行星项目（一次性建造）</SectionHeader>
+    <SectionHeader>行星项目</SectionHeader>
     <div :class="$style.projects">
       <button
         v-for="project in PLANETARY_PROJECTS"
@@ -482,13 +483,15 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <SectionHeader>基础设施建筑与仓库（{{ fromCurrent ? '当前等级起' : '0 级起' }}）</SectionHeader>
-    <div :class="$style.recommendBar">
+    <div :class="$style.sectionBar">
+      <SectionHeader
+        >基础设施建筑与仓库（{{ fromCurrent ? '当前等级起' : '0 级起' }}）</SectionHeader
+      >
       <PrunButton dark data-govh-build-recommend @click="applyRecommend">
         按人口与满足度推荐
       </PrunButton>
-      <span :class="$style.recommendNote">{{ recommendNote }}</span>
     </div>
+    <div v-if="recommendNote" :class="$style.recommendNote">{{ recommendNote }}</div>
 
     <table :class="$style.table">
       <thead>
@@ -559,13 +562,13 @@ onUnmounted(() => {
           placeholder="留空则不指定"
           data-govh-build-planet />
       </Active>
-    </div>
-    <div :class="$style.actionBar">
-      <PrunButton dark @click="refreshPrices">更新价格</PrunButton>
-      <PrunButton dark @click="resetAll">清空</PrunButton>
-      <PrunButton primary :disabled="isEmpty" data-govh-build-cbuy @click="openCbuy">
-        CBUY 比价
-      </PrunButton>
+      <div :class="$style.actionBar">
+        <PrunButton dark @click="refreshPrices">更新价格</PrunButton>
+        <PrunButton dark @click="resetAll">清空</PrunButton>
+        <PrunButton primary :disabled="isEmpty" data-govh-build-cbuy @click="openCbuy">
+          CBUY 比价
+        </PrunButton>
+      </div>
     </div>
 
     <div v-if="isEmpty" :class="$style.empty">
@@ -653,11 +656,12 @@ onUnmounted(() => {
   gap: 4px;
 }
 
-.recommendBar {
+/* 标题行右侧放推荐按钮：SectionHeader 本身是块级标签，包一层 flex 让按钮贴右。 */
+.sectionBar {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  justify-content: space-between;
   gap: 0.5rem;
-  flex-wrap: wrap;
 }
 
 .recommendNote {
@@ -758,12 +762,13 @@ onUnmounted(() => {
   flex-wrap: wrap;
 }
 
-/* 按钮单独一行：和「送货星球」输入框同排时，按钮会被输入框的下沿带着走，
-   点按钮容易点到输入框上，视觉上也像一组联动控件。 */
+/* 按钮组靠右：与「送货星球」同一行，margin-left:auto 把它推到右侧；
+   按钮高 19px、输入框连同 label 更高，用 flex-end 让底边对齐。 */
 .actionBar {
   display: flex;
   align-items: center;
   gap: 0.4rem;
+  margin-left: auto;
 }
 
 .planetInput {
