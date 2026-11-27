@@ -1465,7 +1465,14 @@ onUnmounted(() => {
       </div>
     </template>
 
-    <GovhBuildCalc v-else :default-planet="snapshot?.planet ?? ''" />
+    <GovhBuildCalc
+      v-else
+      :default-planet="snapshot?.planet ?? ''"
+      :snapshot="snapshot"
+      :governments="governmentOptions"
+      :government="selectedGovernment"
+      :government-placeholder="governmentPlaceholder"
+      @update:government="selectedGovernment = $event" />
   </div>
 </template>
 

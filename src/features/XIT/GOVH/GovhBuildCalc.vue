@@ -20,15 +20,64 @@ import {
   WAREHOUSE_CAPACITY_PER_LEVEL,
   WAREHOUSE_MAX_LEVEL,
   computeBuildMaterials,
+  levelCost,
 } from './govh-buildings';
+import { NEED_LABELS, type InfraNeed } from './govh-model';
+import { recommendLevels } from './govh-recommend';
 
-const props = defineProps<{ defaultPlanet?: string }>();
+import type { GovhSnapshot } from './govh-dom';
+
+const props = defineProps<{
+  defaultPlanet?: string;
+  snapshot?: GovhSnapshot;
+  governments?: readonly { label: string; value: string }[];
+  government?: string;
+  governmentPlaceholder?: string;
+}>();
+const emit = defineEmits<{ 'update:government': [value: string] }>();
 
 const selectedProjects = ref<Set<string>>(new Set());
 const levels = ref<Record<string, number>>(
   Object.fromEntries(SCALABLE_BUILDINGS.map(building => [building.code, 0])),
 );
 const warehouseLevel = ref(0);
+const warehouseStart = ref(0);
+// 起点：默认「当前等级」——政府已经建好的等级不重复算材料；切成「0 级」就是规划全新星球。
+const fromCurrent = ref(true);
+
+const startLevels = computed<Record<string, number>>(() => {
+  const source = fromCurrent.value ? (props.snapshot?.levels ?? {}) : {};
+  return Object.fromEntries(
+    SCALABLE_BUILDINGS.map(building => [
+      building.code,
+      Math.min(source[building.code] ?? 0, BUILDING_MAX_LEVEL),
+    ]),
+  );
+});
+
+const warehouseStartLevel = computed(() => (fromCurrent.value ? warehouseStart.value : 0));
+
+// 读到的当前等级直接作为目标下限：打开面板先看到「现状（0 材料）」，
+// 把某一项往上调才产生增量材料。
+watch(
+  startLevels,
+  next => {
+    if (!fromCurrent.value) {
+      return;
+    }
+    const merged = { ...levels.value };
+    for (const building of SCALABLE_BUILDINGS) {
+      const floor = next[building.code] ?? 0;
+      if ((merged[building.code] ?? 0) < floor) {
+        merged[building.code] = floor;
+      }
+    }
+    levels.value = merged;
+  },
+  { immediate: true },
+);
+
+const selectedPlanet = computed(() => props.snapshot?.planet ?? props.government ?? '');
 const destination = ref(props.defaultPlanet ?? '');
 // 主面板切政府/星球时同步送货星球，但只在用户还没自己填过的时候覆盖。
 watch(
@@ -47,7 +96,9 @@ const materials = computed(() =>
   computeBuildMaterials({
     projects: [...selectedProjects.value],
     levels: levels.value,
+    startLevels: startLevels.value,
     warehouseLevel: warehouseLevel.value,
+    startWarehouseLevel: warehouseStartLevel.value,
   }),
 );
 
@@ -64,10 +115,18 @@ function clampInt(value: number | string, max: number): number {
 function normalizeLevels() {
   const next: Record<string, number> = {};
   for (const building of SCALABLE_BUILDINGS) {
-    next[building.code] = clampInt(levels.value[building.code] ?? 0, BUILDING_MAX_LEVEL);
+    const floor = startLevels.value[building.code] ?? 0;
+    next[building.code] = Math.max(
+      floor,
+      clampInt(levels.value[building.code] ?? 0, BUILDING_MAX_LEVEL),
+    );
   }
   levels.value = next;
-  warehouseLevel.value = clampInt(warehouseLevel.value, WAREHOUSE_MAX_LEVEL);
+  warehouseLevel.value = Math.max(
+    warehouseStartLevel.value,
+    clampInt(warehouseLevel.value, WAREHOUSE_MAX_LEVEL),
+  );
+  warehouseStart.value = clampInt(warehouseStart.value, WAREHOUSE_MAX_LEVEL);
 }
 
 function toggleProject(id: string) {
@@ -165,8 +224,52 @@ function openCbuy() {
 
 function resetAll() {
   selectedProjects.value = new Set();
-  levels.value = Object.fromEntries(SCALABLE_BUILDINGS.map(building => [building.code, 0]));
-  warehouseLevel.value = 0;
+  levels.value = Object.fromEntries(
+    SCALABLE_BUILDINGS.map(building => [building.code, startLevels.value[building.code] ?? 0]),
+  );
+  warehouseLevel.value = warehouseStartLevel.value;
+}
+
+// ── 按人口与满足度推荐配置 ──
+// 成本口径：这一级所需材料的本地买价合计；缺报价的物料按 1 计价，只用于相对排序。
+const recommendNote = ref('');
+
+function stepCost(code: string, from: number, to: number): number {
+  const building = SCALABLE_BUILDINGS.find(item => item.code === code);
+  if (!building) {
+    return 1;
+  }
+  let total = 0;
+  for (const [ticker, base] of Object.entries(building.baseMaterials)) {
+    total += levelCost(base, from, to) * (prices.value[ticker] ?? 1);
+  }
+  return total;
+}
+
+function applyRecommend() {
+  const snapshot = props.snapshot;
+  if (!snapshot) {
+    info.value = '先在上方选择政府 / 星球，读到人口数据后才能推荐。';
+    return;
+  }
+  const result = recommendLevels({
+    population: snapshot.population,
+    start: startLevels.value,
+    fulfillment: snapshot.fulfillment,
+    cost: stepCost,
+  });
+  levels.value = { ...levels.value, ...result.levels };
+  const parts = (Object.keys(result.needs) as InfraNeed[]).map(need => {
+    const item = result.needs[need];
+    const total = item.provided + item.added;
+    const percent = item.needed > 0 ? Math.min(100, Math.round((total / item.needed) * 100)) : 100;
+    return `${NEED_LABELS[need]} ${percent}%`;
+  });
+  const tail =
+    result.unmet.length > 0
+      ? `；${result.unmet.map(need => NEED_LABELS[need]).join('、')}顶到 10 级仍不足，需要基地或其他来源`
+      : '（送料率不足时按同比例折算）';
+  recommendNote.value = `建议后满足度：${parts.join(' · ')}${tail}`;
 }
 
 // 物料集合随选择变化：每次变化都为缺报价的物料补订阅（内部按「物料.市场」去重，
@@ -187,8 +290,43 @@ onUnmounted(() => {
 <template>
   <div :class="$style.root" data-govh-build>
     <div :class="$style.lead">
-      按「从 0 级建到目标等级」计算：行星项目一次性建造，基础设施建筑与仓库逐级累加。
-      价格来自本地订单簿，零外部请求。
+      默认按「政府当前等级 → 目标等级」算增量；切到「0 级起」就是规划一座全新星球。
+      行星项目一次性建造，基础设施建筑与仓库逐级累加，价格来自本地订单簿。
+    </div>
+
+    <div :class="$style.topBar">
+      <Active label="管理的政府">
+        <select
+          :value="government"
+          :class="$style.governmentSelect"
+          data-govh-build-government
+          @change="emit('update:government', ($event.target as HTMLSelectElement).value)">
+          <option value="" disabled>{{ governmentPlaceholder ?? '选择我管理的政府' }}</option>
+          <option v-for="option in governments ?? []" :key="option.value" :value="option.value">
+            {{ option.label }}
+          </option>
+        </select>
+      </Active>
+      <Active label="起点">
+        <div :class="$style.modeGroup">
+          <PrunButton
+            :primary="fromCurrent"
+            :dark="!fromCurrent"
+            inline
+            data-govh-build-from-current
+            @click="fromCurrent = true"
+            >当前等级 {{ selectedPlanet }}</PrunButton
+          >
+          <PrunButton
+            :primary="!fromCurrent"
+            :dark="fromCurrent"
+            inline
+            data-govh-build-from-zero
+            @click="fromCurrent = false"
+            >0 级起</PrunButton
+          >
+        </div>
+      </Active>
     </div>
 
     <SectionHeader>行星项目（一次性建造）</SectionHeader>
@@ -206,11 +344,17 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <SectionHeader>基础设施建筑（0 级起）</SectionHeader>
+    <SectionHeader>基础设施建筑（{{ fromCurrent ? '当前等级起' : '0 级起' }}）</SectionHeader>
+    <div :class="$style.recommendBar">
+      <PrunButton dark data-govh-build-recommend @click="applyRecommend">
+        按人口与满足度推荐
+      </PrunButton>
+      <span :class="$style.recommendNote">{{ recommendNote }}</span>
+    </div>
     <div :class="$style.buildingGrid">
       <div v-for="building in SCALABLE_BUILDINGS" :key="building.code" :class="$style.buildingRow">
         <span :class="$style.buildingName">{{ building.code }} · {{ building.name }}</span>
-        <span :class="$style.buildingRange">0 →</span>
+        <span :class="$style.buildingRange">{{ startLevels[building.code] }} →</span>
         <input
           v-model.lazy="levels[building.code]"
           type="number"
@@ -226,11 +370,22 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <SectionHeader>仓库（0 级起，每级 +{{ WAREHOUSE_CAPACITY_PER_LEVEL }} 容量）</SectionHeader>
+    <SectionHeader>仓库（每级 +{{ WAREHOUSE_CAPACITY_PER_LEVEL }} 容量）</SectionHeader>
     <div :class="$style.buildingGrid">
       <div :class="$style.buildingRow">
         <span :class="$style.buildingName">WAR · 仓库</span>
-        <span :class="$style.buildingRange">0 →</span>
+        <span :class="$style.buildingRange">
+          <input
+            v-model.lazy="warehouseStart"
+            type="number"
+            min="0"
+            :max="WAREHOUSE_MAX_LEVEL"
+            :class="$style.startInput"
+            :disabled="!fromCurrent"
+            data-govh-build-warehouse-start
+            @change="normalizeLevels" />
+          →
+        </span>
         <input
           v-model.lazy="warehouseLevel"
           type="number"
@@ -326,6 +481,39 @@ onUnmounted(() => {
 
 .lead {
   opacity: 0.75;
+}
+
+.topBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
+}
+
+.governmentSelect {
+  min-width: 14em;
+}
+
+.modeGroup {
+  display: flex;
+  gap: 4px;
+}
+
+.recommendBar {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.recommendNote {
+  font-size: 0.85em;
+  opacity: 0.7;
+}
+
+.startInput {
+  width: 2.6em;
+  text-align: right;
 }
 
 .projects {

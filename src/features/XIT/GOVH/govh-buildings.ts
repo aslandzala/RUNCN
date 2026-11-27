@@ -176,10 +176,14 @@ export function warehouseFactor(from: number, to: number): number {
 export interface BuildSelection {
   /** 勾选的行星项目 id */
   projects: readonly string[];
-  /** 建筑代码 → 目标等级（起点固定 0） */
+  /** 建筑代码 → 目标等级 */
   levels: Readonly<Record<string, number>>;
-  /** 仓库目标等级（起点固定 0） */
+  /** 建筑代码 → 起始等级（默认 0；读政府当前等级时从 snapshot.levels 带入） */
+  startLevels?: Readonly<Record<string, number>>;
+  /** 仓库目标等级 */
   warehouseLevel: number;
+  /** 仓库起始等级（默认 0） */
+  startWarehouseLevel?: number;
 }
 
 /** 汇总一次建造的全部物料需求（不做任何库存抵扣）。 */
@@ -201,18 +205,20 @@ export function computeBuildMaterials(selection: BuildSelection): Record<string,
   }
 
   for (const building of SCALABLE_BUILDINGS) {
-    const target = selection.levels[building.code] ?? 0;
-    if (target <= 0) {
+    const target = Math.min(selection.levels[building.code] ?? 0, BUILDING_MAX_LEVEL);
+    const from = Math.min(selection.startLevels?.[building.code] ?? 0, target);
+    if (target <= 0 || target <= from) {
       continue;
     }
     for (const [ticker, base] of Object.entries(building.baseMaterials)) {
-      add(ticker, levelCost(base, 0, Math.min(target, BUILDING_MAX_LEVEL)));
+      add(ticker, levelCost(base, from, target));
     }
   }
 
   const warehouseUpTo = Math.min(selection.warehouseLevel, WAREHOUSE_MAX_LEVEL);
-  if (warehouseUpTo > 0) {
-    const factor = warehouseFactor(0, warehouseUpTo);
+  const warehouseFrom = Math.min(selection.startWarehouseLevel ?? 0, warehouseUpTo);
+  if (warehouseUpTo > warehouseFrom) {
+    const factor = warehouseFactor(warehouseFrom, warehouseUpTo);
     for (const [ticker, base] of Object.entries(WAREHOUSE_MATERIALS)) {
       add(ticker, base * factor);
     }
