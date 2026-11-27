@@ -22,8 +22,9 @@ import {
   computeBuildMaterials,
   levelCost,
 } from './govh-buildings';
-import { NEED_LABELS, type InfraNeed } from './govh-model';
+import { NEED_LABELS, UPKEEP_BUILDINGS, type InfraNeed } from './govh-model';
 import { recommendLevels } from './govh-recommend';
+import { readWarehouseLevel, readBuiltPlanetProjects } from './govh-dom';
 
 import type { GovhSnapshot } from './govh-dom';
 
@@ -78,6 +79,84 @@ watch(
 );
 
 const selectedPlanet = computed(() => props.snapshot?.planet ?? props.government ?? '');
+
+// ── 按大类分组（安全 / 健康 / 舒适 / 文化 / 教育）──
+// 双需求建筑按「第一个需求」归主类，避免同一座建筑在两组里各出现一次。
+function primaryNeed(code: string): InfraNeed | undefined {
+  const needs = UPKEEP_BUILDINGS.find(building => building.ticker === code)?.needs;
+  return needs === undefined ? undefined : (Object.keys(needs) as InfraNeed[])[0];
+}
+
+interface BuildingGroup {
+  need: InfraNeed;
+  label: string;
+  buildings: typeof SCALABLE_BUILDINGS;
+}
+
+const buildingGroups: BuildingGroup[] = (Object.keys(NEED_LABELS) as InfraNeed[])
+  .map(need => ({
+    need,
+    label: NEED_LABELS[need],
+    buildings: SCALABLE_BUILDINGS.filter(building => primaryNeed(building.code) === need),
+  }))
+  .filter(group => group.buildings.length > 0);
+
+// 每级提供多少需求点（替代原来那串物料清单，页面更干净）。
+function needSummary(code: string): string {
+  const needs = UPKEEP_BUILDINGS.find(building => building.ticker === code)?.needs;
+  if (needs === undefined) {
+    return '';
+  }
+  return (Object.entries(needs) as [InfraNeed, number][])
+    .map(([need, points]) => `${NEED_LABELS[need]} +${points}`)
+    .join(' · ');
+}
+
+// ── 政府仓库（WAR）等级 ──
+// 仓库不在 POPI 的基建列表里，单独开一次 WAR <星球> 读「等级」，读完自动关窗。
+const warehouseReading = ref(false);
+const warehouseLevels = new Map<string, number>();
+let warehouseSeq = 0;
+
+async function loadWarehouseLevel() {
+  const planet = selectedPlanet.value.trim();
+  if (planet === '') {
+    return;
+  }
+  const cached = warehouseLevels.get(planet.toUpperCase());
+  if (cached !== undefined) {
+    warehouseStart.value = cached;
+    return;
+  }
+  const seq = ++warehouseSeq;
+  warehouseReading.value = true;
+  const level = await readWarehouseLevel(planet);
+  if (seq !== warehouseSeq) {
+    return;
+  }
+  warehouseReading.value = false;
+  if (level === undefined) {
+    return;
+  }
+  warehouseLevels.set(planet.toUpperCase(), level);
+  warehouseStart.value = level;
+  if (warehouseLevel.value < level) {
+    warehouseLevel.value = level;
+  }
+}
+
+watch(
+  selectedPlanet,
+  planet => {
+    // 两次 hidden 窗口读取必须串行：showBuffer 的队列在窗口关闭动画期间会复用同一个壳，
+    // 并发时后一个会拿到前一个正在关闭的窗口，解析必然失败（表现为状态一直「—」）。
+    void (async () => {
+      await loadWarehouseLevel();
+      await loadBuiltProjects(planet.trim());
+    })();
+  },
+  { immediate: true },
+);
 const destination = ref(props.defaultPlanet ?? '');
 // 主面板切政府/星球时同步送货星球，但只在用户还没自己填过的时候覆盖。
 watch(
@@ -129,7 +208,57 @@ function normalizeLevels() {
   warehouseStart.value = clampInt(warehouseStart.value, WAREHOUSE_MAX_LEVEL);
 }
 
+// ── 行星项目建成状态 ──
+// 数据来自 PLI 窗口的「行星项目」区块：那里**只列已建成的项目**，命中即代表已建成。
+// 读不到（窗口超时 / 星球无效）时统一显示「—」，不猜。
+type BuildStatus = 'built' | 'missing' | 'unknown';
+
+const builtProjects = ref<Set<string> | undefined>(undefined);
+let projectsSeq = 0;
+
+async function loadBuiltProjects(planet: string) {
+  if (planet === '') {
+    builtProjects.value = undefined;
+    return;
+  }
+  const seq = ++projectsSeq;
+  const result = await readBuiltPlanetProjects(planet);
+  if (seq !== projectsSeq) {
+    return;
+  }
+  builtProjects.value = result;
+  // 状态可能比用户点击晚到：把已建成但仍被勾选的项目摘掉，避免清单里留下不需要的物料。
+  if (result !== undefined && selectedProjects.value.size > 0) {
+    const kept = new Set([...selectedProjects.value].filter(id => !result.has(id)));
+    if (kept.size !== selectedProjects.value.size) {
+      selectedProjects.value = kept;
+    }
+  }
+}
+
+function projectStatus(id: string): BuildStatus {
+  if (builtProjects.value === undefined) {
+    return 'unknown';
+  }
+  return builtProjects.value.has(id) ? 'built' : 'missing';
+}
+
+const STATUS_LABELS: Record<BuildStatus, string> = {
+  built: '已建成',
+  missing: '未建成',
+  unknown: '—',
+};
+
+function statusLabel(id: string): string {
+  return STATUS_LABELS[projectStatus(id)];
+}
+
+// ── 行星项目卡片 ──
+// 已建成的项目不再计入购物清单（点了也没有材料要买），直接忽略点击。
 function toggleProject(id: string) {
+  if (projectStatus(id) === 'built') {
+    return;
+  }
   const next = new Set(selectedProjects.value);
   if (next.has(id)) {
     next.delete(id);
@@ -191,12 +320,6 @@ const pricedCount = computed(() => rows.value.filter(row => row.price !== undefi
 const isEmpty = computed(() => rows.value.length === 0);
 
 const warehouseCapacity = computed(() => warehouseLevel.value * WAREHOUSE_CAPACITY_PER_LEVEL);
-
-function materialsSummary(materials: Readonly<Record<string, number>>): string {
-  return Object.entries(materials)
-    .map(([ticker, amount]) => `${ticker}×${amount}`)
-    .join(' · ');
-}
 
 async function refreshPrices() {
   priceNonce.value++;
@@ -335,69 +458,106 @@ onUnmounted(() => {
         v-for="project in PLANETARY_PROJECTS"
         :key="project.id"
         type="button"
-        :class="[$style.projectCard, selectedProjects.has(project.id) && $style.projectActive]"
+        :class="[
+          $style.projectCard,
+          selectedProjects.has(project.id) && $style.projectActive,
+          projectStatus(project.id) === 'built' && $style.projectBuilt,
+        ]"
+        :disabled="projectStatus(project.id) === 'built'"
+        :title="projectStatus(project.id) === 'built' ? '该星球已建成，无需采购' : undefined"
         :data-govh-build-project="project.id"
         @click="toggleProject(project.id)">
         <span :class="$style.projectName">{{ project.name }}</span>
-        <span :class="$style.projectCode">{{ project.code }}</span>
-        <span :class="$style.projectMats">{{ materialsSummary(project.materials) }}</span>
+        <span :class="$style.projectMeta">
+          <span :class="$style.projectCode">{{ project.code }}</span>
+          <span
+            :class="[
+              $style.projectStatus,
+              projectStatus(project.id) === 'built' && $style.statusBuilt,
+              projectStatus(project.id) === 'missing' && $style.statusMissing,
+            ]"
+            :data-govh-build-status="project.id">
+            {{ statusLabel(project.id) }}
+          </span>
+        </span>
       </button>
     </div>
 
-    <SectionHeader>基础设施建筑（{{ fromCurrent ? '当前等级起' : '0 级起' }}）</SectionHeader>
+    <SectionHeader>基础设施建筑与仓库（{{ fromCurrent ? '当前等级起' : '0 级起' }}）</SectionHeader>
     <div :class="$style.recommendBar">
       <PrunButton dark data-govh-build-recommend @click="applyRecommend">
         按人口与满足度推荐
       </PrunButton>
       <span :class="$style.recommendNote">{{ recommendNote }}</span>
     </div>
-    <div :class="$style.buildingGrid">
-      <div v-for="building in SCALABLE_BUILDINGS" :key="building.code" :class="$style.buildingRow">
-        <span :class="$style.buildingName">{{ building.code }} · {{ building.name }}</span>
-        <span :class="$style.buildingRange">{{ startLevels[building.code] }} →</span>
-        <input
-          v-model.lazy="levels[building.code]"
-          type="number"
-          min="0"
-          :max="BUILDING_MAX_LEVEL"
-          :class="$style.levelInput"
-          :data-govh-build-level="building.code"
-          @change="normalizeLevels" />
-        <span :class="$style.buildingUnit">级</span>
-        <span :class="$style.buildingHint">
-          1 级 {{ materialsSummary(building.baseMaterials) }}
-        </span>
-      </div>
-    </div>
 
-    <SectionHeader>仓库（每级 +{{ WAREHOUSE_CAPACITY_PER_LEVEL }} 容量）</SectionHeader>
-    <div :class="$style.buildingGrid">
-      <div :class="$style.buildingRow">
-        <span :class="$style.buildingName">WAR · 仓库</span>
-        <span :class="$style.buildingRange">
-          <input
-            v-model.lazy="warehouseStart"
-            type="number"
-            min="0"
-            :max="WAREHOUSE_MAX_LEVEL"
-            :class="$style.startInput"
-            :disabled="!fromCurrent"
-            data-govh-build-warehouse-start
-            @change="normalizeLevels" />
-          →
-        </span>
-        <input
-          v-model.lazy="warehouseLevel"
-          type="number"
-          min="0"
-          :max="WAREHOUSE_MAX_LEVEL"
-          :class="$style.levelInput"
-          data-govh-build-warehouse
-          @change="normalizeLevels" />
-        <span :class="$style.buildingUnit">级</span>
-        <span :class="$style.buildingHint">容量 {{ warehouseCapacity }} t / m³</span>
-      </div>
-    </div>
+    <table :class="$style.table">
+      <thead>
+        <tr>
+          <th>建筑</th>
+          <th>每级提供</th>
+          <th :class="$style.num">当前</th>
+          <th :class="$style.num">目标</th>
+          <th :class="$style.num">差额</th>
+        </tr>
+      </thead>
+      <tbody>
+        <template v-for="group in buildingGroups" :key="group.need">
+          <tr :class="$style.groupRow" :data-govh-build-group="group.need">
+            <td colspan="5">{{ group.label }}</td>
+          </tr>
+          <tr v-for="building in group.buildings" :key="building.code">
+            <td>{{ building.code }} · {{ building.name }}</td>
+            <td :class="$style.hintCell">{{ needSummary(building.code) }}</td>
+            <td :class="$style.num">{{ startLevels[building.code] }}</td>
+            <td :class="$style.num">
+              <input
+                v-model.lazy="levels[building.code]"
+                type="number"
+                min="0"
+                :max="BUILDING_MAX_LEVEL"
+                :class="$style.levelInput"
+                :data-govh-build-level="building.code"
+                @change="normalizeLevels" />
+            </td>
+            <td :class="$style.num">
+              {{ Math.max(0, (levels[building.code] ?? 0) - (startLevels[building.code] ?? 0)) }}
+            </td>
+          </tr>
+        </template>
+
+        <tr :class="$style.groupRow"><td colspan="5">仓库</td></tr>
+        <tr>
+          <td>WAR · 仓库</td>
+          <td :class="$style.hintCell">
+            每级 +{{ WAREHOUSE_CAPACITY_PER_LEVEL }} · 当前容量 {{ warehouseCapacity }}
+            <template v-if="warehouseReading"> · 读取中…</template>
+          </td>
+          <td :class="$style.num">
+            <input
+              v-model.lazy="warehouseStart"
+              type="number"
+              min="0"
+              :max="WAREHOUSE_MAX_LEVEL"
+              :class="$style.levelInput"
+              :disabled="!fromCurrent"
+              data-govh-build-warehouse-start
+              @change="normalizeLevels" />
+          </td>
+          <td :class="$style.num">
+            <input
+              v-model.lazy="warehouseLevel"
+              type="number"
+              min="0"
+              :max="WAREHOUSE_MAX_LEVEL"
+              :class="$style.levelInput"
+              data-govh-build-warehouse
+              @change="normalizeLevels" />
+          </td>
+          <td :class="$style.num">{{ Math.max(0, warehouseLevel - warehouseStartLevel) }}</td>
+        </tr>
+      </tbody>
+    </table>
 
     <SectionHeader>物料清单</SectionHeader>
     <div :class="$style.toolbar">
@@ -408,6 +568,8 @@ onUnmounted(() => {
           placeholder="留空则不指定"
           data-govh-build-planet />
       </Active>
+    </div>
+    <div :class="$style.actionBar">
       <PrunButton dark @click="refreshPrices">更新价格</PrunButton>
       <PrunButton dark @click="resetAll">清空</PrunButton>
       <PrunButton primary :disabled="isEmpty" data-govh-build-cbuy @click="openCbuy">
@@ -433,9 +595,10 @@ onUnmounted(() => {
         </thead>
         <tbody>
           <tr v-for="row in rows" :key="row.ticker" :data-govh-build-row="row.ticker">
-            <td>
-              <MaterialIcon :ticker="row.ticker" />
-              {{ row.ticker }}
+            <td :class="$style.materialCol">
+              <div :class="$style.materialCell">
+                <MaterialIcon :ticker="row.ticker" size="medium" />
+              </div>
             </td>
             <td :class="$style.num">{{ row.amount }}</td>
             <td :class="$style.num">
@@ -540,36 +703,56 @@ onUnmounted(() => {
   border-color: #2f6ea8;
 }
 
+/* 已建成：图标与文字压暗、不能点，避免误以为还要买材料。 */
+.projectBuilt {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .projectName {
   font-weight: 600;
 }
 
-.projectCode,
+.projectMeta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.85em;
+  opacity: 0.75;
+}
+
+.projectCode {
+  opacity: 0.9;
+}
+
+.projectStatus {
+  border-radius: 2px;
+  padding: 0 4px;
+  font-size: 0.95em;
+}
+
+.statusBuilt {
+  background-image: linear-gradient(rgba(90, 169, 230, 0.3), rgba(90, 169, 230, 0.3));
+}
+
+.statusMissing {
+  opacity: 0.7;
+}
+
 .projectMats {
   font-size: 0.85em;
   opacity: 0.7;
 }
 
-.buildingGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 0.15rem 0.75rem;
+.materialCol {
+  min-width: 7em;
 }
 
-.buildingRow {
+.materialCell {
   display: flex;
   align-items: center;
-  gap: 0.3rem;
-  padding: 1px 0;
-}
-
-.buildingName {
-  min-width: 8.5em;
-  white-space: nowrap;
-}
-
-.buildingRange {
-  opacity: 0.6;
+  gap: 6px;
 }
 
 .levelInput {
@@ -577,24 +760,19 @@ onUnmounted(() => {
   text-align: right;
 }
 
-.buildingUnit {
-  opacity: 0.6;
-}
-
-.buildingHint {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.85em;
-  opacity: 0.55;
-}
-
 .toolbar {
   display: flex;
   align-items: flex-end;
   gap: 0.5rem;
   flex-wrap: wrap;
+}
+
+/* 按钮单独一行：和「送货星球」输入框同排时，按钮会被输入框的下沿带着走，
+   点按钮容易点到输入框上，视觉上也像一组联动控件。 */
+.actionBar {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
 }
 
 .planetInput {
@@ -625,6 +803,20 @@ onUnmounted(() => {
 .table th {
   border-bottom: 1px solid rgba(128, 128, 128, 0.45);
   font-weight: 600;
+}
+
+/* 大类分组行：跨列、加淡底，把 14 座建筑切成 5 段。
+   底色仍用 background-image（主题引擎只改写 background-color）。 */
+.groupRow td {
+  padding-top: 6px;
+  padding-bottom: 2px;
+  font-weight: 600;
+  background-image: linear-gradient(rgba(128, 128, 128, 0.16), rgba(128, 128, 128, 0.16));
+}
+
+.hintCell {
+  font-size: 0.88em;
+  opacity: 0.65;
 }
 
 .totalRow td {

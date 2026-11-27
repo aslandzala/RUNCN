@@ -36,30 +36,30 @@ export interface FixedProject {
   materials: Readonly<Record<string, number>>;
 }
 
-/** 行星项目：一次性建造，材料固定。 */
+/** 行星项目：一次性建造，材料固定。名称与代码对齐原生 PPS 窗口的翻译。 */
 export const PLANETARY_PROJECTS: readonly FixedProject[] = [
   {
     id: 'planetaryAdmin',
-    name: '行星行政中心',
-    code: 'PLADM',
+    name: '行星监管中心',
+    code: 'ADM',
     materials: { LBH: 16, LDE: 32, LSE: 25, BMF: 2, MCG: 750, RTA: 5, BWS: 10 },
   },
   {
     id: 'cogc',
-    name: '全球商业厅',
-    code: 'COGC',
+    name: '全球商会',
+    code: 'CoGC',
     materials: { LBH: 32, LDE: 16, LSE: 24, BMF: 1, LTA: 32, SP: 32, BWS: 16 },
   },
   {
     id: 'shipyard',
-    name: '造船厂',
+    name: '船厂',
     code: 'SHY',
     materials: { ABH: 32, ADE: 24, ASE: 24, ATA: 8, TRU: 24 },
   },
   {
     id: 'localMarket',
     name: '本地市场',
-    code: 'LM',
+    code: 'LOCM',
     materials: { BDE: 8, BSE: 12, BTA: 8, LBH: 8, TRU: 10 },
   },
 ];
