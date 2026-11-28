@@ -19,7 +19,6 @@
 
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { sleep } from '@src/utils/sleep';
-import { cogcsStore } from '@src/infrastructure/prun-api/data/cogcs';
 import {
   LEVELS,
   NEEDS,
@@ -283,19 +282,6 @@ export async function readWarehouseLevel(planet: string): Promise<number | undef
     return undefined;
   }
   return withBuffer(`WAR ${code}`, 9000, parseWarehouseLevel);
-}
-
-// 全球商业厅（COGC）没有 request 钩子，只有游戏推过 DATA 才能判断是否建成。
-// 这里开一次 hidden COGC 窗口触发推送，之后 cogcsStore 就能回答「本星球有没有 COGC」。
-export async function ensureCogcLoaded(planet: string): Promise<void> {
-  if (cogcsStore.fetched.value) {
-    return;
-  }
-  const code = planet.trim();
-  if (code === '') {
-    return;
-  }
-  await withBuffer(`COGC ${code}`, 8000, () => (cogcsStore.fetched.value ? true : undefined));
 }
 
 // 行星项目 id → 原生显示名的匹配规则。PLI 的「行星项目」区块**只列已建成的项目**，
