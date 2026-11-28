@@ -72,50 +72,78 @@ export function recommendLevels(input: RecommendInput): RecommendResult {
   const added: Record<InfraNeed, number> = { ...(supply as Record<InfraNeed, number>) };
   const initial = { ...added };
 
-  // 贪心：每次给「每点成本最低、且能补到缺口」的一级。
-  for (let guard = 0; guard < usableBuildings.length * BUILDING_MAX_LEVEL + 1; guard++) {
-    const deficits = INFRA_NEEDS.filter(need => added[need] < target[need]);
-    if (deficits.length === 0) {
-      break;
+  // 某类需求已经由现有建筑覆盖时，只允许在**已有的那几种**建筑上加班 / 加级，
+  // 不推荐「拆掉现有建筑换另一种」——游戏里拆建要重新出全部材料，玩家也不会这么干。
+  // 完全没覆盖的需求（现有等级为 0）才允许新建，类型按性价比挑。
+  const allowed = (restrict: boolean): Record<InfraNeed, Set<string>> => {
+    const map = {} as Record<InfraNeed, Set<string>>;
+    for (const need of INFRA_NEEDS) {
+      const candidates = usableBuildings.filter(
+        code => (BUILDING_NEEDS.get(code)?.[need] ?? 0) > 0,
+      );
+      if (!restrict) {
+        map[need] = new Set(candidates);
+        continue;
+      }
+      const existing = candidates.filter(code => levels[code] > 0);
+      map[need] = new Set(existing.length > 0 ? existing : candidates);
     }
-    let best: { code: string; gain: number; score: number } | undefined;
-    for (const code of usableBuildings) {
-      if (levels[code] >= BUILDING_MAX_LEVEL) {
-        continue;
+    return map;
+  };
+
+  // 贪心：每次给「每点成本最低、且能补到缺口」的一级。restrict=true 时遵守上面的
+  // 「不换类型」约束；现有建筑全部顶到 10 级仍不够时再放开一次，避免死锁。
+  const runGreedy = (restrict: boolean): void => {
+    const permits = allowed(restrict);
+    for (let guard = 0; guard < usableBuildings.length * BUILDING_MAX_LEVEL + 1; guard++) {
+      const deficits = INFRA_NEEDS.filter(need => added[need] < target[need]);
+      if (deficits.length === 0) {
+        return;
       }
-      const needs = BUILDING_NEEDS.get(code);
-      if (!needs) {
-        continue;
-      }
-      let gain = 0;
-      for (const need of deficits) {
-        const per = needs[need] ?? 0;
-        if (per <= 0) {
+      let best: { code: string; score: number } | undefined;
+      for (const code of usableBuildings) {
+        if (levels[code] >= BUILDING_MAX_LEVEL) {
           continue;
         }
-        // 只算「还缺的」那部分，避免为已经满足的需求多花钱。
-        gain += Math.min(per, target[need] - added[need]);
+        const needs = BUILDING_NEEDS.get(code);
+        if (!needs) {
+          continue;
+        }
+        let gain = 0;
+        for (const need of deficits) {
+          const per = needs[need] ?? 0;
+          if (per <= 0 || !permits[need].has(code)) {
+            continue;
+          }
+          // 只算「还缺的」那部分，避免为已经满足的需求多花钱。
+          gain += Math.min(per, target[need] - added[need]);
+        }
+        if (gain <= 0) {
+          continue;
+        }
+        const cost = Math.max(input.cost(code, levels[code], levels[code] + 1), 1);
+        const score = gain / cost;
+        if (!best || score > best.score) {
+          best = { code, score };
+        }
       }
-      if (gain <= 0) {
-        continue;
+      if (!best) {
+        return;
       }
-      const cost = Math.max(input.cost(code, levels[code], levels[code] + 1), 1);
-      const score = gain / cost;
-      if (!best || score > best.score) {
-        best = { code, gain, score };
+      levels[best.code] += 1;
+      const needs = BUILDING_NEEDS.get(best.code) ?? {};
+      for (const need of deficits) {
+        const per = needs[need] ?? 0;
+        if (per > 0) {
+          added[need] += per;
+        }
       }
     }
-    if (!best) {
-      break;
-    }
-    levels[best.code] += 1;
-    const needs = BUILDING_NEEDS.get(best.code) ?? {};
-    for (const need of deficits) {
-      const per = needs[need] ?? 0;
-      if (per > 0) {
-        added[need] += per;
-      }
-    }
+  };
+
+  runGreedy(true);
+  if (INFRA_NEEDS.some(need => added[need] < target[need])) {
+    runGreedy(false);
   }
 
   const unmet = INFRA_NEEDS.filter(need => added[need] < target[need]);

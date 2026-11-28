@@ -42,10 +42,15 @@ const levels = ref<Record<string, number>>(
   Object.fromEntries(SCALABLE_BUILDINGS.map(building => [building.code, 0])),
 );
 const warehouseLevel = ref(0);
+// 推荐结果是否仍然是当前目标：点过推荐就带下划线并保持，手动改任何等级或换星球即失效。
+// （之前只亮 1.2 秒就恢复，看不出到底按没按过。）
+const recommendApplied = ref(false);
 // 仓库当前等级来自 WAR 窗口：读不到时为 undefined（表格显示「—」），按 0 参与计算。
 const warehouseStart = ref<number | undefined>(undefined);
 // 起点：默认「当前等级」——政府已经建好的等级不重复算材料；切成「0 级」就是规划全新星球。
 const fromCurrent = ref(true);
+
+const selectedPlanet = computed(() => props.snapshot?.planet ?? props.government ?? '');
 
 const startLevels = computed<Record<string, number>>(() => {
   const source = fromCurrent.value ? (props.snapshot?.levels ?? {}) : {};
@@ -61,25 +66,31 @@ const warehouseStartLevel = computed(() => (fromCurrent.value ? (warehouseStart.
 
 // 读到的当前等级直接作为目标下限：打开面板先看到「现状（0 材料）」，
 // 把某一项往上调才产生增量材料。
+// 换星球时目标整体归位到新星球的起点——否则上一个星球调高的目标会留在这里，
+// 按不存在的等级算材料。
+let lastPlanet = '';
 watch(
-  startLevels,
-  next => {
+  [selectedPlanet, startLevels],
+  ([planet, next]) => {
     if (!fromCurrent.value) {
+      lastPlanet = planet;
       return;
     }
-    const merged = { ...levels.value };
+    const fresh = planet !== lastPlanet;
+    lastPlanet = planet;
+    if (fresh) {
+      recommendApplied.value = false;
+    }
+    const merged: Record<string, number> = fresh ? {} : { ...levels.value };
     for (const building of SCALABLE_BUILDINGS) {
       const floor = next[building.code] ?? 0;
-      if ((merged[building.code] ?? 0) < floor) {
-        merged[building.code] = floor;
-      }
+      const current = merged[building.code] ?? 0;
+      merged[building.code] = fresh ? floor : Math.max(current, floor);
     }
     levels.value = merged;
   },
   { immediate: true },
 );
-
-const selectedPlanet = computed(() => props.snapshot?.planet ?? props.government ?? '');
 
 // ── 按大类分组（安全 / 健康 / 舒适 / 文化 / 教育）──
 // 双需求建筑按「第一个需求」归主类，避免同一座建筑在两组里各出现一次。
@@ -195,6 +206,8 @@ function clampInt(value: number | string, max: number): number {
 }
 
 function normalizeLevels() {
+  // 用户手动改过目标等级：推荐结果不再代表当前配置，取消按钮的「已应用」下划线。
+  recommendApplied.value = false;
   const next: Record<string, number> = {};
   for (const building of SCALABLE_BUILDINGS) {
     const floor = startLevels.value[building.code] ?? 0;
@@ -356,20 +369,6 @@ function resetAll() {
 // ── 按人口与满足度推荐配置 ──
 // 成本口径：这一级所需材料的本地买价合计；缺报价的物料按 1 计价，只用于相对排序。
 const recommendNote = ref('');
-// 点击反馈：dark 与 primary 的视觉差异足够明显，按一下亮 1.2 秒再回退，
-// 避免「按了没反应」的错觉（游戏按钮本身没有 :active 态）。
-const recommendPulse = ref(false);
-let recommendTimer: ReturnType<typeof setTimeout> | undefined;
-
-function pulseRecommend() {
-  recommendPulse.value = true;
-  if (recommendTimer !== undefined) {
-    clearTimeout(recommendTimer);
-  }
-  recommendTimer = setTimeout(() => {
-    recommendPulse.value = false;
-  }, 1200);
-}
 
 function stepCost(code: string, from: number, to: number): number {
   const building = SCALABLE_BUILDINGS.find(item => item.code === code);
@@ -384,19 +383,25 @@ function stepCost(code: string, from: number, to: number): number {
 }
 
 function applyRecommend() {
-  pulseRecommend();
   const snapshot = props.snapshot;
   if (!snapshot) {
     info.value = '先在上方选择政府 / 星球，读到人口数据后才能推荐。';
     return;
   }
+  recommendApplied.value = true;
   const result = recommendLevels({
     population: snapshot.population,
     start: startLevels.value,
     fulfillment: snapshot.fulfillment,
     cost: stepCost,
   });
-  levels.value = { ...levels.value, ...result.levels };
+  // 只升不降：已建成的等级是硬下限，推荐结果永远不能把它调低（拆建筑 = 白扔材料）。
+  levels.value = Object.fromEntries(
+    SCALABLE_BUILDINGS.map(building => [
+      building.code,
+      Math.max(startLevels.value[building.code] ?? 0, result.levels[building.code] ?? 0),
+    ]),
+  );
   const parts = (Object.keys(result.needs) as InfraNeed[]).map(need => {
     const item = result.needs[need];
     const total = item.provided + item.added;
@@ -422,9 +427,6 @@ watch(
 
 onUnmounted(() => {
   disposed.value = true;
-  if (recommendTimer !== undefined) {
-    clearTimeout(recommendTimer);
-  }
 });
 </script>
 
@@ -506,9 +508,11 @@ onUnmounted(() => {
         >基础设施建筑与仓库（{{ fromCurrent ? '当前等级起' : '0 级起' }}）</SectionHeader
       >
       <PrunButton
-        :primary="recommendPulse"
-        :dark="!recommendPulse"
+        :primary="recommendApplied"
+        :dark="!recommendApplied"
+        :class="recommendApplied && $style.recommendOn"
         data-govh-build-recommend
+        :data-govh-build-recommended="recommendApplied ? '1' : '0'"
         @click="applyRecommend">
         按人口与满足度推荐
       </PrunButton>
@@ -690,6 +694,12 @@ onUnmounted(() => {
 .recommendNote {
   font-size: 1em;
   opacity: 0.7;
+}
+
+/* 已应用推荐：按钮文字加下划线并保持（参考游戏里 link 类按钮的选中样式）。 */
+.recommendOn {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .startInput {

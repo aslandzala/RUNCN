@@ -71,6 +71,8 @@ export interface ScalableBuilding {
 }
 
 /** 基础设施建筑：每级按 1.15 递增。 */
+// name 必须与 govh-model.ts 的 UPKEEP_BUILDINGS.name 完全一致 —— 那是从 POPI 窗口
+// 解析出来的游戏原生中文名，两处不一致时页面显示的就不是玩家在游戏里看到的建筑名。
 export const SCALABLE_BUILDINGS: readonly ScalableBuilding[] = [
   {
     code: 'SST',
@@ -79,7 +81,7 @@ export const SCALABLE_BUILDINGS: readonly ScalableBuilding[] = [
   },
   {
     code: 'SDP',
-    name: '科研中心',
+    name: '安防无人机站',
     baseMaterials: { RBH: 16, RDE: 16, RSE: 10, RTA: 8, MCG: 300, TRU: 8, ADS: 1, DOU: 1, BMF: 1 },
   },
   {
@@ -89,7 +91,7 @@ export const SCALABLE_BUILDINGS: readonly ScalableBuilding[] = [
   },
   {
     code: 'INF',
-    name: '医疗设施',
+    name: '医务室',
     baseMaterials: { BBH: 24, BDE: 24, BSE: 16, BTA: 12, MCG: 300, TRU: 10 },
   },
   {
@@ -99,17 +101,17 @@ export const SCALABLE_BUILDINGS: readonly ScalableBuilding[] = [
   },
   {
     code: 'WCE',
-    name: '健身中心',
+    name: '健康中心',
     baseMaterials: { LBH: 36, LDE: 36, LSE: 32, LTA: 24, MCG: 500, TRU: 16, DEC: 40, FLO: 12 },
   },
   {
     code: 'PAR',
-    name: '公园',
+    name: '野生动物园',
     baseMaterials: { BBH: 16, BDE: 16, BSE: 20, BTA: 10, MCG: 300, HAB: 5, SOI: 100 },
   },
   {
     code: '4DA',
-    name: '四维艺术馆',
+    name: '4D游乐中心',
     baseMaterials: {
       LBH: 42,
       LDE: 42,
@@ -125,22 +127,22 @@ export const SCALABLE_BUILDINGS: readonly ScalableBuilding[] = [
   },
   {
     code: 'ACA',
-    name: '学院',
+    name: '艺术餐厅',
     baseMaterials: { RBH: 16, RDE: 24, RSE: 24, RTA: 12, MCG: 300, TRU: 20, DEC: 32 },
   },
   {
     code: 'ART',
-    name: '艺术馆',
+    name: '画廊',
     baseMaterials: { LBH: 24, LDE: 32, LSE: 32, LTA: 16, MCG: 300, TRU: 20, DEC: 10, WOR: 2 },
   },
   {
     code: 'VRT',
-    name: '虚拟体验馆',
+    name: 'VR剧院',
     baseMaterials: { RBH: 24, RDE: 32, RSE: 32, RTA: 12, MCG: 500, TRU: 30, ADS: 1, DEC: 20 },
   },
   {
     code: 'PBH',
-    name: '公共广播厅',
+    name: '行星广播站',
     baseMaterials: { RBH: 16, RDE: 24, RSE: 24, RTA: 12, MCG: 300, TRU: 30, ADS: 1, COM: 1 },
   },
   {
