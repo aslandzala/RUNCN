@@ -22,6 +22,7 @@ import type {
 } from '@src/features/XIT/REPD/entries';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { userData } from '@src/store/user-data';
+import { useTileState } from '@src/store/user-data-tiles';
 import { storagesStore } from '@src/infrastructure/prun-api/data/storage';
 import { timestampEachMinute } from '@src/utils/dayjs';
 import { fixed0, fixed1, formatCurrency, percent1 } from '@src/utils/format';
@@ -48,7 +49,9 @@ const bases = computed(() => calculateRepairBoard(timestampEachMinute.value));
 type FilterKey = 'all' | 'overdue' | 'soon' | 'later';
 const filter = ref<FilterKey>('all');
 
-const selectedSiteId = ref<string>();
+// 当前查看哪个基地：持久化到磁贴状态。原来只是组件内 ref，关窗重开 / 刷新就回到
+// 第一个（最紧急）基地，正在看的那座得重新点。
+const selectedSiteId = useTileState<string | undefined>('repd-site', undefined);
 
 // 默认选中第一个（最紧急）基地，打开即可看到明细。
 const selected = computed<RepairBoardBase | undefined>(() => {
@@ -140,9 +143,11 @@ function typeStatus(type: RepairBoardType) {
 }
 
 // ── 明细勾选：只把勾中的建筑类型计入购物清单 ────────────────────────────
-// 默认勾「逾期 + 即将到期」的类型（与左侧三色判定同一口径），未到期的不选；
-// 切换基地时按新基地状态重置，之后用户手动改动一直保持到下次切换。
+// 默认勾「逾期 + 即将到期」的类型（与左侧三色判定同一口径），未到期的不选。
+// 勾选按基地分键持久化：维修方案通常要隔一段时间才执行（等船、等材料），关窗重开
+// 就清空等于每次都要重勾。第一次看某个基地时仍按默认口径勾，之后以你改的为准。
 const selectedTypes = ref<Set<string>>(new Set());
+const savedSelections = useTileState<Record<string, string[]>>('repd-selections', {});
 const repairing = ref(false);
 const repairMessage = ref<string | undefined>(undefined);
 
@@ -190,12 +195,39 @@ function defaultSelectedTypes(base: RepairBoardBase | undefined): Set<string> {
 watch(
   () => selected.value?.siteId,
   siteId => {
-    selectedTypes.value = defaultSelectedTypes(siteId ? selected.value : undefined);
+    const base = selected.value;
     // 切换基地后，上一次维修的反馈文案不再适用，清空避免误导。
     repairMessage.value = undefined;
+    if (!base || siteId === undefined) {
+      selectedTypes.value = new Set();
+      return;
+    }
+    const stored = savedSelections.value[siteId];
+    if (stored === undefined) {
+      selectedTypes.value = defaultSelectedTypes(base);
+      return;
+    }
+    // 存的是上次勾过的类型代码：基地可能新增了类型、也可能某种已拆掉，只保留当前
+    // 明细里仍然存在的，避免购物清单里出现点不到的行。
+    const known = new Set(base.types.map(type => type.ticker));
+    selectedTypes.value = new Set(stored.filter(ticker => known.has(ticker)));
   },
   { immediate: true },
 );
+
+// 勾选变化即写回（按基地分键）。值没变就不写，避免开面板时白写一次磁贴状态。
+watch(selectedTypes, next => {
+  const siteId = selected.value?.siteId;
+  if (siteId === undefined) {
+    return;
+  }
+  const list = [...next].sort();
+  const stored = savedSelections.value[siteId];
+  if (stored?.length === list.length && stored.every((ticker, i) => ticker === list[i])) {
+    return;
+  }
+  savedSelections.value = { ...savedSelections.value, [siteId]: list };
+});
 
 function isTypeSelected(ticker: string) {
   return selectedTypes.value.has(ticker);
@@ -513,7 +545,7 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
               </td>
               <td
                 :class="$style.numeric"
-                :title="
+                :data-tooltip="
                   base.targetPending
                     ? '价格/生产数据还没就绪，最优间隔稍后自动重算'
                     : base.targetNonProfit
@@ -555,13 +587,13 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                   <input
                     type="checkbox"
                     :checked="allTypesSelected"
-                    :title="allTypesSelected ? '清空选择' : '全选本基地类型'"
+                    :data-tooltip="allTypesSelected ? '清空选择' : '全选本基地类型'"
                     @change="toggleAllTypes" />
                 </th>
                 <th>类型</th>
                 <th
                   :class="$style.numeric"
-                  title="每种建筑类型各自算出的最优维修间隔；算不出时用维修设置里的固定天数">
+                  data-tooltip="每种建筑类型各自算出的最优维修间隔；算不出时用维修设置里的固定天数">
                   最优
                 </th>
                 <th :class="$style.numeric">数量</th>
@@ -581,7 +613,7 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                 <td>{{ type.ticker }}</td>
                 <td
                   :class="$style.numeric"
-                  :title="
+                  :data-tooltip="
                     type.targetPending
                       ? '价格/生产数据还没就绪，稍后自动重算'
                       : type.targetNonProfit
