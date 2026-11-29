@@ -690,12 +690,14 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
         </div>
         <div :class="$style.bottomGroup" data-rp-repd-bottom>
           <div :class="$style.offsetRow">
+            <span :class="$style.offsetLabel">偏移</span>
+            <!-- 气泡挂在「偏移」二字上时没人知道这里能悬停，单独给个感叹号图标做触发点。 -->
             <Tooltip
               tooltip="账单按飞船哪天抵达计算：今天直接取游戏给的维修材料，+1 天起按建筑老化公式估算。点哪档，看板费用与下方清单都按这档重算。"
               position="top"
-              no-icon
+              :max-width="300"
               :class="$style.offsetLabelTip">
-              <span :class="$style.offsetLabel">偏移</span>
+              <span :class="$style.offsetHintIcon" aria-hidden="true">!</span>
             </Tooltip>
             <button
               v-for="day in offsetOptions"
@@ -1020,6 +1022,21 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
   color: #8a9aa8;
   margin-right: 2px;
   white-space: nowrap;
+}
+
+/* 提示图标：圈起来的感叹号，和「维修设置」那几行的 ⓘ 同一尺寸口径。 */
+.offsetHintIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid #8a9aa8;
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  color: #8a9aa8;
 }
 
 /* 「等待」合并到偏移行右侧：向左自动撑开，与偏移按钮拉开间距。 */
