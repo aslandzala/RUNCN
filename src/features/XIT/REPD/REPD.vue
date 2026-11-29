@@ -142,6 +142,35 @@ function typeStatus(type: RepairBoardType) {
   return repairStatus(type.dueIn, settings.value.dueSoonDays);
 }
 
+// 「最优」那一列的数字是怎么来的：最优间隔 / 亏损兜底 / 固定天数。文案较长，气泡
+// 必须换行（maxWidth），否则一行横跨整个磁贴还会被窗口边缘裁掉。
+function baseTargetHint(base: RepairBoardBase): string {
+  if (base.targetPending) {
+    return '价格 / 生产数据还没就绪，最优间隔稍后自动重算';
+  }
+  if (base.targetNonProfit) {
+    return '该类型建筑净收益 ≤ 0（闲置或亏损型），无经济最优，按保守的 90 天计';
+  }
+  if (base.targetIsOptimal) {
+    const ticker = base.targetTicker === undefined ? '' : `（${base.targetTicker}）`;
+    return `最早到期类型${ticker}的自有最优间隔；整站一次修的间隔见右侧明细「整站目标」`;
+  }
+  return '设置里的固定天数';
+}
+
+function typeTargetHint(type: RepairBoardType): string {
+  if (type.targetPending) {
+    return '价格 / 生产数据还没就绪，稍后自动重算';
+  }
+  if (type.targetNonProfit) {
+    return '该类型建筑净收益 ≤ 0（闲置或亏损型），无经济最优，按保守的 90 天计';
+  }
+  if (type.targetIsOptimal) {
+    return '按该类型产能收益与建设成本算出的最优间隔';
+  }
+  return '维修设置里的固定天数';
+}
+
 // ── 明细勾选：只把勾中的建筑类型计入购物清单 ────────────────────────────
 // 默认勾「逾期 + 即将到期」的类型（与左侧三色判定同一口径），未到期的不选。
 // 勾选按基地分键持久化：维修方案通常要隔一段时间才执行（等船、等材料），关窗重开
@@ -543,18 +572,10 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                 </PrunLink>
                 <BaseAlias :site-id="base.siteId" />
               </td>
-              <td
-                :class="$style.numeric"
-                :data-tooltip="
-                  base.targetPending
-                    ? '价格/生产数据还没就绪，最优间隔稍后自动重算'
-                    : base.targetNonProfit
-                      ? '该类型建筑净收益 ≤ 0（闲置或亏损型），无经济最优，按保守的 90 天计'
-                      : base.targetIsOptimal
-                        ? `最早到期类型${base.targetTicker ? `（${base.targetTicker}）` : ''}的自有最优间隔；整站一次修的间隔见右侧明细「整站目标」`
-                        : '设置里的固定天数'
-                ">
-                {{ base.targetPending ? '—' : fixed0(base.targetDay) }}
+              <td :class="$style.numeric">
+                <Tooltip position="top" no-icon :max-width="260" :tooltip="baseTargetHint(base)">
+                  {{ base.targetPending ? '—' : fixed0(base.targetDay) }}
+                </Tooltip>
               </td>
               <td :class="$style.numeric" :style="statusStyle(base.status)">
                 {{ base.targetPending ? '—' : remainingText(base.dueIn) }}
@@ -584,17 +605,22 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
             <thead>
               <tr>
                 <th :class="$style.checkCol">
-                  <input
-                    type="checkbox"
-                    :checked="allTypesSelected"
-                    :data-tooltip="allTypesSelected ? '清空选择' : '全选本基地类型'"
-                    @change="toggleAllTypes" />
+                  <Tooltip
+                    position="top"
+                    no-icon
+                    :tooltip="allTypesSelected ? '清空选择' : '全选本基地类型'">
+                    <input type="checkbox" :checked="allTypesSelected" @change="toggleAllTypes" />
+                  </Tooltip>
                 </th>
                 <th>类型</th>
-                <th
-                  :class="$style.numeric"
-                  data-tooltip="每种建筑类型各自算出的最优维修间隔；算不出时用维修设置里的固定天数">
-                  最优
+                <th :class="$style.numeric">
+                  <Tooltip
+                    position="top"
+                    no-icon
+                    :max-width="240"
+                    tooltip="每种建筑类型各自算出的最优维修间隔；算不出时用维修设置里的固定天数">
+                    最优
+                  </Tooltip>
                 </th>
                 <th :class="$style.numeric">数量</th>
                 <th :class="$style.numeric">年龄</th>
@@ -611,18 +637,10 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                     @change="toggleType(type.ticker)" />
                 </td>
                 <td>{{ type.ticker }}</td>
-                <td
-                  :class="$style.numeric"
-                  :data-tooltip="
-                    type.targetPending
-                      ? '价格/生产数据还没就绪，稍后自动重算'
-                      : type.targetNonProfit
-                        ? '该类型建筑净收益 ≤ 0（闲置或亏损型），无经济最优，按保守的 90 天计'
-                        : type.targetIsOptimal
-                          ? '按该类型产能收益与建设成本算出的最优间隔'
-                          : '维修设置里的固定天数'
-                  ">
-                  {{ type.targetPending ? '—' : fixed0(type.targetDay) }}
+                <td :class="$style.numeric">
+                  <Tooltip position="top" no-icon :max-width="240" :tooltip="typeTargetHint(type)">
+                    {{ type.targetPending ? '—' : fixed0(type.targetDay) }}
+                  </Tooltip>
                 </td>
                 <td :class="$style.numeric">{{ type.count }}</td>
                 <td :class="$style.numeric">{{ fixed1(type.ageDays) }}</td>
