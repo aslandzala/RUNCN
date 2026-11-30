@@ -1519,6 +1519,17 @@ onUnmounted(() => {
   box-sizing: border-box;
   min-width: 0;
 }
+
+/* 表单控件（管理的政府下拉、起点、送货星球、维生预期…）在主题下是白色实底，
+   和面板底色对不上，看起来像贴了一排白补丁。把主题给 input/select 上背景用的
+   那个变量在这些控件上指成透明——主题规则照旧命中，只是解析成透明，仍然保留
+   细边框勾出边界。复选框排除在外：透明底会让勾选框在未选中时彻底看不见。
+   两个页签都在这个根里，建造页的控件一并生效。 */
+.root :global(input:not([type='checkbox']):not([type='radio'])),
+.root :global(select),
+.root :global(textarea) {
+  --rp-cc-control-bg: transparent;
+}
 .titleRow {
   display: flex;
   align-items: baseline;

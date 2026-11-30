@@ -1042,7 +1042,10 @@ onUnmounted(() => {
 
 .toolbar {
   display: flex;
-  align-items: flex-end;
+  /* 用 baseline 而不是 flex-end：输入框和按钮都是 19px 高，但 flex-end 对齐的是
+     整个「标签 + 输入框」字段的底边，按钮会低 3px（实测）。baseline 直接把按钮
+     文字基线对到输入框文字基线上，两行字才在同一水平线。 */
+  align-items: baseline;
   gap: 0.5rem;
   flex-wrap: wrap;
 }
