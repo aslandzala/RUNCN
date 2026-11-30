@@ -1669,6 +1669,18 @@ onUnmounted(() => {
   gap: 10px;
   align-items: start;
   margin-bottom: 6px;
+  /* 供下面 @container 用：只有两栏真并排时才画分界线。 */
+  container-type: inline-size;
+}
+
+/* 补给页这两处的两栏原来只靠 10px gap 分隔，宽面板上边界很模糊。
+   auto-fit 在窄面板会落回单栏，此时第二列跑到下一行，不能画竖线——用容器查询
+   卡住阈值（330×2 + gap 10 = 670）。颜色与 REPD / 建造页同款中性灰。 */
+@container (min-width: 670px) {
+  .reportGrid > :nth-child(2) {
+    border-left: 1px solid rgba(90, 110, 128, 0.42);
+    padding-left: 8px;
+  }
 }
 .reportColumn {
   min-width: 0;
@@ -1787,6 +1799,15 @@ onUnmounted(() => {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
   gap: 2px 10px;
   align-items: start;
+  container-type: inline-size;
+}
+
+/* 两段注记在同款两栏里，同样只在并排时画分界线。 */
+@container (min-width: 670px) {
+  .notesGrid > :nth-child(2) {
+    border-left: 1px solid rgba(90, 110, 128, 0.42);
+    padding-left: 8px;
+  }
 }
 /* 维生来源提示 / 维生预期说明：文字走 ink（R02），11px 满足 R09，
    opacity 显式归 1 避免被全局可读性兜底压淡（R10）。色条由 .notes::before 提供。 */

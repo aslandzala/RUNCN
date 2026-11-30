@@ -892,6 +892,20 @@ onUnmounted(() => {
   flex-wrap: wrap;
   align-items: flex-start;
   gap: 0.75rem;
+  /* 供下面的 @container 使用：只有两栏真并排时才画分界线，堆叠时不画。 */
+  container-type: inline-size;
+}
+
+/* 两栏分界：原来只有 12px gap，窗口一宽看不出边界。
+   不用渐变背景——主题引擎会把 background-image 里的颜色洗成 rgba(209,209,209,.45)，
+   在浅底上等于隐形；border 走的是另一条重写路径，落成 rgba(187,187,187,.42)（与
+   REPD 分界线同款，肉眼可辨）。阈值 740px：.column 是 flex-basis 360 + gap 12，
+   并排至少要 732px，堆叠时不画线。 */
+@container (min-width: 740px) {
+  .columnRight {
+    border-left: 1px solid rgba(90, 110, 128, 0.42);
+    padding-left: 8px;
+  }
 }
 
 .column {
