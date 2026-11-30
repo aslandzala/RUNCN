@@ -600,7 +600,11 @@ function topResources(planet: SearchPlanet) {
         <span :class="$style.count">
           命中 <b>{{ filtered.length.toLocaleString() }}</b> 颗
           <template v-if="wfActive && wfUnread > 0">
-            （还有 {{ wfUnread.toLocaleString() }} 颗没读到失业数据，已排除）
+            （{{
+              hasPopr
+                ? `其中 ${wfUnread.toLocaleString()} 颗无人口报告（无人开发）`
+                : `还有 ${wfUnread.toLocaleString()} 颗未读取失业数据`
+            }}，已排除）
           </template>
           <template v-if="activeFilterCount > 0"> · 已启用 {{ activeFilterCount }} 项条件</template>
         </span>
