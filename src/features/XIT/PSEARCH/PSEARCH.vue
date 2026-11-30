@@ -3,7 +3,8 @@
 //
 // 数据是 PRUNplanner 的公开搜索索引（见 psearch-index.ts 里的说明），不是游戏实时
 // 数据，所以界面顶端一直显示「数据时间 + 星球总数」，并且提供「更新数据」。
-// 选中一颗星球后直接跳到 XIT BPLAN <星球>（基地规划），建材 / 产业 / 方案列表
+// 点星球时先看有没有自己的基地（有 → 原生 BS），再看 XIT JH 有没有该星球的方案
+// （有 → 直接打开那份方案），都没有才带编码开一张空白方案。建材 / 产业 / 方案列表
 // 也从这里一键进入，省掉「记住编码再敲命令」这一步。
 import SectionHeader from '@src/components/SectionHeader.vue';
 import PrunButton from '@src/components/PrunButton.vue';
@@ -11,6 +12,7 @@ import TextInput from '@src/components/forms/TextInput.vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { getMaterialName } from '@src/infrastructure/prun-ui/i18n';
+import { ensureSitesLoaded, hasBase, openPlanet } from '@src/features/XIT/PLAN/open-plan';
 import { fixed02 } from '@src/utils/format';
 import {
   COGC_PROGRAM_CODES,
@@ -356,6 +358,8 @@ async function reload(force: boolean) {
 }
 
 onMounted(() => {
+  // 基地归属需要站点列表；提前静默拉取，点星球时不用等。
+  void ensureSitesLoaded();
   const cached = cache.value;
   if (cached === undefined || !isFresh(cached)) {
     void reload(false);
@@ -363,11 +367,12 @@ onMounted(() => {
 });
 
 // ── 联动其它 XIT 命令 ──
-// BPLAN 收星球标识符参数，直接带着这颗星球打开规划页；其余三个按自己的数据源工作，
-// 只是省掉用户手敲命令。
-function openPlan(planet: SearchPlanet) {
-  showBuffer(`XIT BPLAN ${planet.id}`);
+// 星球行：已有基地开原生 BS，有 XIT JH 方案直接开方案，否则开空白规划。
+function onPlanetClick(planet: SearchPlanet) {
+  void openPlanet(planet.id);
 }
+
+// 其余三个按自己的数据源工作，只是省掉用户手敲命令。
 
 function openCommand(command: string) {
   showBuffer(`XIT ${command}`);
@@ -637,10 +642,11 @@ function topResources(planet: SearchPlanet) {
             v-for="planet in visible"
             :key="planet.id"
             :class="$style.row"
-            @click="openPlan(planet)">
+            @click="onPlanetClick(planet)">
             <td :class="$style.planetCell">
               <strong>{{ planet.id }}</strong>
               <span v-if="planet.name !== planet.id">{{ planet.name }}</span>
+              <span v-if="hasBase(planet.id)" :class="$style.baseTag">已有基地</span>
             </td>
             <td :class="$style.typeCell">
               <span :class="$style.surface">{{ planet.surface ? '岩质' : '气态' }}</span>
@@ -667,7 +673,9 @@ function topResources(planet: SearchPlanet) {
               </template>
             </td>
             <td :class="$style.actions" @click.stop>
-              <button type="button" :class="$style.action" @click="openPlan(planet)">规划</button>
+              <button type="button" :class="$style.action" @click="onPlanetClick(planet)">
+                {{ hasBase(planet.id) ? '基地' : '规划' }}
+              </button>
               <button type="button" :class="$style.action" @click="openCommand('BMAT')"
                 >建材</button
               >
@@ -901,6 +909,14 @@ function topResources(planet: SearchPlanet) {
   margin-left: 6px;
   color: rgb(167, 176, 183);
   font-size: 10.5px;
+}
+
+.planetCell .baseTag {
+  padding: 0 3px;
+  border: 1px solid rgba(112, 160, 214, 0.45);
+  border-radius: 2px;
+  color: rgb(112, 160, 214);
+  font-size: 9.5px;
 }
 
 .typeCell .surface {
