@@ -371,7 +371,13 @@ function setStatus(message: string, isError = false) {
                 <strong :class="$style.materialTicker">{{ material.ticker }}</strong>
                 <span :class="$style.materialName">{{ localizedMaterialName(material) }}</span>
               </div>
-              <PrunButton primary inline @click="addMaterial(material.ticker)">添加</PrunButton>
+              <button
+                type="button"
+                :class="$style.addBtn"
+                :aria-label="`把 ${material.ticker} 加入购物车`"
+                @click="addMaterial(material.ticker)"
+                >＋ 添加</button
+              >
             </div>
             <div v-if="filteredMaterials.length === 0" :class="$style.emptyState"
               >没有匹配的物品。</div
@@ -390,7 +396,7 @@ function setStatus(message: string, isError = false) {
           <table :class="$style.cartTable">
             <thead>
               <tr>
-                <GripHeaderCell />
+                <GripHeaderCell :class="$style.gripCol" />
                 <th :class="$style.checkboxColumn">
                   <input
                     :checked="allSelected"
@@ -442,7 +448,14 @@ function setStatus(message: string, isError = false) {
                   {{ row.material ? `${fixed02(row.material.volume * row.item.amount)} m³` : '--' }}
                 </td>
                 <td :class="$style.actionColumn">
-                  <PrunButton danger inline @click="removeItem(row.item.ticker)">删除</PrunButton>
+                  <button
+                    type="button"
+                    :class="$style.rowDelete"
+                    :aria-label="`删除 ${row.item.ticker}`"
+                    title="从购物车移除"
+                    @click="removeItem(row.item.ticker)">
+                    ✕
+                  </button>
                 </td>
               </tr>
             </tbody>
@@ -468,6 +481,13 @@ function setStatus(message: string, isError = false) {
   gap: 8px;
   align-items: start;
   min-width: 0;
+}
+
+/* 两栏之间一条中性灰分界线：原来只靠 8px gap 留白，窗口一宽就看不出是两栏。
+   颜色走主题的强边框变量，深浅主题都成立。 */
+.layout > .section:first-child {
+  border-right: 1px solid var(--rp-cc-border-strong, rgba(90, 110, 128, 0.45));
+  padding-right: 8px;
 }
 
 .section {
@@ -540,7 +560,28 @@ function setStatus(message: string, isError = false) {
 }
 
 .materialRow:hover {
-  background: rgb(40, 49, 56);
+  /* 原来写死 rgb(40,49,56)，浅色主题下整行是一块黑斑；改成随主题的中性灰。 */
+  background: rgba(90, 110, 128, 0.1);
+}
+
+/* 「添加」平时只有蓝字，悬停到该行才描边：一列实心按钮的视觉噪音太大。 */
+.addBtn {
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: rgb(var(--rp-accent-rgb));
+  font: inherit;
+  font-size: 11.5px;
+  padding: 1px 7px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.materialRow:hover .addBtn,
+.addBtn:focus-visible {
+  border-color: currentColor;
+  background: rgba(128, 128, 128, 0.12);
+  outline: none;
 }
 
 .materialMeta {
@@ -573,11 +614,35 @@ function setStatus(message: string, isError = false) {
 
 .cartTable {
   width: 100%;
+  /* 窄磁贴下 7 列固定宽度会挤掉「物品」列，给个下限，再不行就横向滚动。 */
+  min-width: 300px;
   table-layout: fixed;
+  font-variant-numeric: tabular-nums;
+}
+
+.cartTable thead th {
+  background: rgba(128, 128, 128, 0.1);
+  color: rgb(167, 176, 183);
+  font-weight: 600;
+}
+
+/* 手柄列：表头也固定 14px（否则 table-layout: fixed 会把剩余宽度都给它），
+   手柄平时淡显 —— 完全透明时没人知道这一列能拖。 */
+.gripCol {
+  width: 14px;
+}
+
+.cartTable tbody td:first-child span {
+  opacity: 0.3;
+  transition: opacity 0.15s ease-in-out;
+}
+
+.cartTable tbody tr:hover td:first-child span {
+  opacity: 1;
 }
 
 .checkboxColumn {
-  width: 28px;
+  width: 24px;
   text-align: center;
 }
 
@@ -586,15 +651,17 @@ function setStatus(message: string, isError = false) {
 }
 
 .amountColumn {
-  width: 78px;
+  width: 66px;
+  text-align: right;
 }
 
 .metricColumn {
-  width: 62px;
+  width: 54px;
+  text-align: right;
 }
 
 .actionColumn {
-  width: 60px;
+  width: 24px;
   text-align: right;
 }
 
@@ -617,9 +684,40 @@ function setStatus(message: string, isError = false) {
   color: rgb(167, 176, 183);
 }
 
-.amountInput {
+.cartTable tbody td .amountInput {
   padding: 4px 6px;
   text-align: right;
+  /* 平时是纯数字，悬停该行或聚焦时才有边框：8 个输入框各自一个方框太吵。
+     主题给 input 的底色/边框带 !important，这里必须同级才压得住。 */
+  border-color: transparent !important;
+  background: transparent !important;
+}
+
+.cartTable tbody tr:hover .amountInput,
+.cartTable tbody td .amountInput:focus {
+  border-color: rgba(112, 160, 214, 0.9) !important;
+  background: rgba(128, 128, 128, 0.1) !important;
+}
+
+/* 行内删除做成 ✕：工具栏已经有「删除选中 / 清空全部」，行内不需要第二个红按钮。 */
+.rowDelete {
+  border: 0;
+  background: transparent;
+  color: rgb(167, 176, 183);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.cartTable tbody tr:hover .rowDelete {
+  color: rgb(196, 92, 84);
+}
+
+.rowDelete:focus-visible {
+  outline: 1px solid currentColor;
 }
 
 .metricCell {
@@ -642,9 +740,43 @@ function setStatus(message: string, isError = false) {
   color: rgb(229, 115, 115);
 }
 
-@media (max-width: 960px) {
+/* 窄窗堆叠必须按「磁贴宽度」判断：游戏里浏览器视口一直是宽的（1800+），
+   用 @media 永远命中不了，窄磁贴里两栏照样并排，表格被挤到列宽只剩几像素。
+   这里把根节点做成容器，窗口一窄就上下叠。 */
+.page {
+  container-type: inline-size;
+}
+
+/* 315px 这类窄磁贴里 7 列无论如何排不下：固定宽度合计 236px，「物品」只剩 40px。
+   这里把重量/体积两列收起来（总重/总体积在上方「汇总」一行里仍有），
+   物品列就能拿到 150px 左右。 */
+@container (max-width: 460px) {
+  .cartTable th:nth-child(5),
+  .cartTable th:nth-child(6),
+  .cartTable td:nth-child(5),
+  .cartTable td:nth-child(6) {
+    display: none;
+  }
+
+  .cartTable {
+    min-width: 0;
+  }
+
+  .actionColumn {
+    width: 20px;
+  }
+}
+
+@container (max-width: 720px) {
   .layout {
     grid-template-columns: 1fr;
+  }
+
+  .layout > .section:first-child {
+    border-right: 0;
+    padding-right: 0;
+    border-bottom: 1px solid var(--rp-cc-border-strong, rgba(90, 110, 128, 0.45));
+    padding-bottom: 6px;
   }
 
   .materialList {
