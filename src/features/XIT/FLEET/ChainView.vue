@@ -79,6 +79,9 @@ import { userDataStore } from '@src/infrastructure/prun-api/data/user-data';
 import { fixed0, fixed02, formatCurrency } from '@src/utils/format';
 import { getPrice } from '@src/infrastructure/fio/cx';
 import { gameNow } from '@src/infrastructure/fio/orbit';
+import { vDraggable } from 'vue-draggable-plus';
+import { grip } from '@src/components/grip';
+import GripChar from '@src/components/grip/GripChar.vue';
 
 const { ships, bases, generationCandidate } = defineProps<{
   ships: DispatchShip[];
@@ -94,12 +97,15 @@ const chainGroup = useTileState<string | undefined>('chainGroup', undefined);
 const chainShipIds = useTileState<string[] | undefined>('chainShipIds', undefined);
 // 分组内勾选参与的基地：undefined = 默认全选。
 const chainBaseIds = useTileState<string[] | undefined>('chainBaseIds', undefined);
+const manualWaypointIds = useTileState<string[] | undefined>('chainWaypointOrder', undefined);
 // 循环模式（原生 RT Loop，v1 仅单船）：开启后按飞行周期重算运量，生成时打开游戏 Loop。
 const chainLoopMode = useTileState<boolean>('chainLoopMode', false);
+const allowPartialCargo = useTileState<boolean>('chainAllowPartialCargo', false);
 
 // 换分组时重置基地勾选（新分组默认全选）。
 watch(chainGroup, () => {
   chainBaseIds.value = undefined;
+  manualWaypointIds.value = undefined;
 });
 
 // ── 分组 ─────────────────────────────────────────────────────
@@ -143,9 +149,18 @@ const selectedBaseIds = computed(() => {
   return chainBaseIds.value.filter(id => present.has(id));
 });
 
-const selectedBases = computed(() =>
-  groupBases.value.filter(x => selectedBaseIds.value.includes(x.naturalId)),
-);
+const selectedBases = computed(() => {
+  const selected = groupBases.value.filter(x => selectedBaseIds.value.includes(x.naturalId));
+  const order = manualWaypointIds.value;
+  if (order === undefined) {
+    return selected;
+  }
+  const positions = new Map(order.map((id, index) => [id, index]));
+  return selected.sort(
+    (a, b) =>
+      (positions.get(a.naturalId) ?? order.length) - (positions.get(b.naturalId) ?? order.length),
+  );
+});
 
 function setBaseSelected(id: string, selected: boolean) {
   const current = selectedBaseIds.value;
@@ -198,6 +213,7 @@ function clearAllShips() {
 }
 
 const {
+  basePlan,
   flightEstimates,
   flightTimesLoading,
   timeAlloc,
@@ -209,6 +225,7 @@ const {
 } = useChainPlanning({
   ships: () => selectedShips.value,
   bases: () => selectedBases.value,
+  manualBaseOrder: () => manualWaypointIds.value !== undefined,
 });
 
 // ── 循环模式（单船）─────────────────────────────────────
@@ -223,8 +240,29 @@ const {
 } = useChainLoopPlanning({
   ship: () => loopShip.value,
   bases: () => selectedBases.value,
+  manualBaseOrder: () => manualWaypointIds.value !== undefined,
   enabled: () => chainLoopMode.value && loopShip.value !== undefined,
 });
+const waypointBases = computed({
+  get: () => {
+    const selected = selectedBases.value;
+    if (manualWaypointIds.value !== undefined) {
+      return selected;
+    }
+    const plan = chainLoopMode.value ? loopPlan.value?.plan : basePlan.value;
+    const positions = new Map(plan?.stops.map((stop, index) => [stop.naturalId, index]));
+    return [...selected].sort(
+      (a, b) =>
+        (positions.get(a.naturalId) ?? selected.length) -
+        (positions.get(b.naturalId) ?? selected.length),
+    );
+  },
+  set: (bases: ChainPlannerBase[]) => {
+    manualWaypointIds.value = bases.map(base => base.naturalId);
+  },
+});
+const waypointDragBinding = [waypointBases, grip.draggable];
+
 // 循环计划可用：开关开 + 单船 + 估时成功且有计划。规划表与生成向导据此切到循环口径。
 const loopActive = computed(
   () =>
@@ -299,7 +337,14 @@ const nativeRouteDraft = computed(() => {
     cargo.weightLoad === 0 &&
     cargo.volumeLoad === 0;
   try {
-    return { waypoints: buildNativeWaypoints(candidate.plan, emptyCargo, chainLoopMode.value) };
+    return {
+      waypoints: buildNativeWaypoints(
+        candidate.plan,
+        emptyCargo,
+        chainLoopMode.value,
+        allowPartialCargo.value,
+      ),
+    };
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
@@ -920,11 +965,11 @@ function nativeRouteLoads(record: NativeRouteRecord): NativeRouteLoad[] {
         uncertain = false;
         continue;
       }
-      if (step.capacity) {
-        uncertain = true;
+      if (index === 0 && step.kind === 'unload' && step.minimum === 0) {
         continue;
       }
-      if (index === 0 && step.minimum === 0) {
+      if (step.capacity || step.minimum === 0) {
+        uncertain = true;
         continue;
       }
       const wv = matWeightVolume(step.ticker, step.amount);
@@ -1297,6 +1342,13 @@ function flightTotalText(shipId: string): string {
         :class="$style.groupSelect" />
       <div :class="$style.separator" />
       <RadioItem v-model="chainLoopMode" horizontal>循环模式</RadioItem>
+      <RadioItem
+        v-if="chainTab === 'plan'"
+        v-model="allowPartialCargo"
+        horizontal
+        data-tooltip="每条物料装卸最少 0、最多计划量，库存不足也可部分装卸。">
+        最小最大模式
+      </RadioItem>
       <div :class="$style.spacer" />
       <PrunButton
         v-if="chainTab === 'plan' && chainLoopMode"
@@ -1398,6 +1450,20 @@ function flightTotalText(shipId: string): string {
         </div>
       </div>
 
+      <div v-if="chainTab === 'plan' && waypointBases.length > 1" :class="$style.waypointOrder">
+        <span :class="$style.barLabel">航点顺序</span>
+        <ol v-draggable="waypointDragBinding" :class="$style.waypointList">
+          <li v-for="base in waypointBases" :key="base.naturalId">
+            <span :class="[grip.class, $style.waypointGrip]" data-tooltip="拖动调整航点顺序">
+              <GripChar aria-hidden="true" />
+            </span>
+            {{ base.naturalId }}<BaseAlias :site-id="base.siteId" />
+          </li>
+        </ol>
+        <PrunButton v-if="manualWaypointIds" dark @click="manualWaypointIds = undefined">
+          恢复自动排序
+        </PrunButton>
+      </div>
       <div
         v-if="chainTab === 'plan' && chainLoopMode"
         :class="loopActive ? $style.allocOk : $style.notice">
@@ -1405,6 +1471,11 @@ function flightTotalText(shipId: string): string {
         <template v-else-if="loopComputing">循环周期估算中…</template>
         <template v-else-if="loopPlan && !loopPlan.ok">
           循环模式不可用：{{ loopPlan.reasons.join('；') }}
+          <div v-if="loopPlan.previousTiming">
+            按 {{ loopPlan.previousTiming.supplyDays }} 天配货时，预计飞行
+            {{ formatFlightDuration(loopPlan.previousTiming.flightHours * 3600000) }}，因此需按
+            {{ loopPlan.supplyDays }} 天配货。
+          </div>
           <div v-if="loopPreview && loopPlan.supplyDays !== undefined">
             下方预览按 {{ loopPlan.supplyDays }} 天配货
           </div>
@@ -1534,7 +1605,14 @@ function flightTotalText(shipId: string): string {
             <tr>
               <th :class="$style.narrowCol">序</th>
               <th :class="$style.narrowCol">星球/空间站</th>
-              <th>操作</th>
+              <th
+                :data-tooltip="
+                  allowPartialCargo && nativeRouteCandidate?.plan === sp.plan
+                    ? '写入原生 RT 时，每项装卸最少为 0，最多为表中的计划量。'
+                    : undefined
+                ">
+                操作
+              </th>
               <th
                 :data-tooltip="
                   isLoopPreview(sp.plan)
@@ -1666,7 +1744,10 @@ function flightTotalText(shipId: string): string {
             <span :class="$style.summaryLabel">飞行时长：</span>
             <span>
               <template v-if="planFlightTimesLoading">计算中…</template>
-              <template v-else>{{ flightTotalText(sp.ship.ship.id) || '--' }}</template>
+              <template v-else>{{
+                flightTotalText(sp.ship.ship.id) ||
+                (isLoopPreview(sp.plan) && sp.plan.overCapacity ? '未估时（超舱容）' : '--')
+              }}</template>
             </span>
           </div>
           <div :class="$style.summaryRow">
@@ -1876,7 +1957,7 @@ function flightTotalText(shipId: string): string {
                   <template v-if="entry.loads[index]">
                     <div
                       v-if="entry.loads[index]!.uncertain"
-                      data-tooltip="该航段含按容量装卸的步骤，载重无法精确计算"
+                      data-tooltip="货量随实际装卸变化，无法精确计算载重"
                       >—</div
                     >
                     <template v-else>
@@ -2123,6 +2204,24 @@ function flightTotalText(shipId: string): string {
 .table thead tr {
   border-bottom: 1px solid #2b485a;
   box-sizing: border-box;
+}
+
+.waypointOrder,
+.waypointList {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.waypointList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.waypointGrip {
+  cursor: grab;
 }
 
 .table tbody tr {

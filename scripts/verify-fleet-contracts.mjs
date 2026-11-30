@@ -5,6 +5,7 @@
 // Native RT merge cases check flight duration and resupply snapshots against fixture route payloads.
 // Native RT writer cases check preflight, material step limits and skipping edits for matching responses.
 // The fill-inventory cases cover how a ship's fitted days become each base's planned days.
+// Resupply cases check the rounded bill against actual warehouse headroom.
 // CX BURN cases cover deduplicating route bases and replacing their inventory with CX stock.
 // This does not execute browser actions or contact a server.
 import assert from 'node:assert/strict';
@@ -27,7 +28,8 @@ const { collectChainPlanningSnapshot } = await import('../src/features/XIT/FLEET
 const { computeChainPlan } = await import('../src/features/XIT/FLEET/chain-plan-core.ts');
 const { useChainPlanning } = await import('../src/features/XIT/FLEET/use-chain-planning.ts');
 const { computeLoopPlan } = await import('../src/features/XIT/FLEET/use-chain-loop-planning.ts');
-const { fillInventoryDays } = await import('../src/features/XIT/FLEET/supplies-cap.ts');
+const { fillInventoryDays, fitResupplyDays } =
+  await import('../src/features/XIT/FLEET/supplies-cap.ts');
 const { planChainRoute } = await import('../src/features/XIT/FLEET/chain-planner.ts');
 const { planFastestChainSegments, splitChainPlanAcrossShips } =
   await import('../src/features/XIT/FLEET/chain-allocation.ts');
@@ -238,6 +240,36 @@ await check('native RT clears the hold only when no cargo is meant for a later s
     { kind: 'load', ticker: 'FE', amount: 4 },
   ]);
   assert.ok(buildNativeWaypoints(plan).every(x => x.steps.every(s => s.kind !== 'unload-all')));
+
+  for (const loop of [false, true]) {
+    const bounded = buildNativeWaypoints(plan, true, loop, true);
+    assert.deepEqual(bounded, [
+      {
+        location: 'CX',
+        steps: [
+          ...(loop ? [{ kind: 'unload', ticker: 'FE', amount: 4, minimum: 0 }] : []),
+          { kind: 'load', ticker: 'H2O', amount: 100, minimum: 0 },
+          { kind: 'load', ticker: 'O', amount: 5, minimum: 0 },
+        ],
+      },
+      { location: 'A', steps: [{ kind: 'load', ticker: 'H2O', amount: 60, minimum: 0 }] },
+      {
+        location: 'B',
+        steps: [
+          { kind: 'unload', ticker: 'H2O', amount: 160, minimum: 0 },
+          { kind: 'unload', ticker: 'O', amount: 5, minimum: 0 },
+          { kind: 'load', ticker: 'FE', amount: 4, minimum: 0 },
+        ],
+      },
+      ...(loop
+        ? []
+        : [{ location: 'CX', steps: [{ kind: 'unload', ticker: 'FE', amount: 4, minimum: 0 }] }]),
+    ]);
+    assert.deepEqual(
+      bounded.map(x => editableNativeSteps(x.steps)),
+      bounded.map(x => x.steps),
+    );
+  }
 });
 
 await check('native RT legs use the load carried after each stop', () => {
@@ -489,6 +521,66 @@ await check(
     assert.deepEqual(snapshot, before);
   },
 );
+await check('manual ordering allocates cargo only along surviving forward edges', () => {
+  const producer = (naturalId, daysUntilFull, units) => ({
+    naturalId,
+    planetName: naturalId,
+    days: 1,
+    cxBuy: true,
+    burn: { RAW: { input: 0, output: units, workforce: 0, inventory: units } },
+    products: ['RAW'],
+    bill: {},
+    projectedStock: { RAW: units },
+    daysUntilFull,
+  });
+  const consumer = (naturalId, daysLeft) => ({
+    naturalId,
+    planetName: naturalId,
+    days: 1,
+    cxBuy: true,
+    burn: { RAW: { input: 10, output: 0, workforce: 0, inventory: 0, daysLeft } },
+    products: [],
+    bill: { RAW: 10 },
+    projectedStock: {},
+    daysUntilFull: Infinity,
+  });
+  const snapshot = {
+    originNaturalId: 'CX',
+    capacity,
+    originStock: {},
+    purchaseStock: {},
+    manualBaseOrder: true,
+    planetRanks: { A: 0, B: 1, C: 2, D: 3 },
+    materials: { RAW: { weight: 1, volume: 1 } },
+    consumers: new Map([['RAW', ['B', 'D']]]),
+    bases: [producer('A', 5, 10), consumer('B', 0), producer('C', 1, 10), consumer('D', 1)],
+  };
+  const plan = computeChainPlan(snapshot, String);
+  assert.deepEqual(plan.stops.map(stop => stop.naturalId), ['A', 'B', 'C', 'D']);
+  assert.equal(plan.stops[1].unloadChain.get('RAW').amount, 10);
+  assert.equal(plan.stops[3].unloadChain.get('RAW').amount, 10);
+  assert.equal(plan.hasUnmetChainDemand, undefined);
+
+  snapshot.bases[0] = producer('A', 5, 4);
+  const shortfall = computeChainPlan(snapshot, String);
+  assert.equal(shortfall.stops[1].unloadChain.get('RAW').amount, 4);
+  assert.equal(shortfall.hasUnmetChainDemand, true);
+
+  // D is urgent and A has pickup priority, but only A can serve B.
+  snapshot.bases = [producer('A', 1, 10), consumer('B', 1), producer('C', 5, 10), consumer('D', 0)];
+  const constrained = computeChainPlan(snapshot, String);
+  assert.deepEqual(constrained.stops.map(stop => stop.naturalId), ['A', 'B', 'C', 'D']);
+  assert.equal(constrained.stops[1].unloadChain.get('RAW').amount, 10);
+  assert.equal(constrained.stops[3].unloadChain.get('RAW').amount, 10);
+  assert.equal(constrained.hasUnmetChainDemand, undefined);
+
+  // C has no forward consumer. Pick up its output for the return leg.
+  snapshot.bases.pop();
+  snapshot.consumers.set('RAW', ['B']);
+  const returning = computeChainPlan(snapshot, String);
+  assert.deepEqual(returning.stops.map(stop => stop.naturalId), ['A', 'B', 'C']);
+  assert.equal(returning.finalUnload.RAW, 10);
+});
 await check('equal planet ranks keep stable frontier ordering', () => {
   const raw = { input: 0, output: 1, workforce: 0, inventory: 20, daysLeft: Infinity };
   const need = { input: 1, output: 0, workforce: 0, inventory: 0, daysLeft: 0 };
@@ -1824,6 +1916,33 @@ await check('fill inventory: fitted days clamp to each base cap', () => {
   assert.equal(fillInventoryDays(undefined, 0, 10), 0);
 });
 
+await check('limited resupply fits the additional bill on top of current stock', () => {
+  const site = { siteId: 'A' };
+  fixture.analyses.A = {
+    suppliesCapDays: 9.5,
+    suppliesReserveFraction: 0.05,
+    weightCapacity: 100,
+    weightLoad: 50,
+    volumeCapacity: 100,
+    volumeLoad: 50,
+  };
+  fixture.materials.H2O = { weight: 1, volume: 1 };
+  assert.equal(
+    fitResupplyDays(site, 10, days => ({ H2O: Math.ceil(days * 10) })),
+    4.5,
+  );
+  assert.equal(
+    fitResupplyDays(site, 10, days => ({ H2O: Math.max(0, Math.ceil(days * 10 - 50)) })),
+    9.5,
+  );
+
+  fixture.materials.H2O.volume = 2;
+  assert.equal(
+    fitResupplyDays(site, 10, days => ({ H2O: Math.ceil(days * 10) })),
+    2.2,
+  );
+});
+
 // ---- 原生 RT 循环：周期、每轮账单、备货/支撑轮数、资格、min/max ----
 await check('loop fuel per round sums leg usage and falls back to tank caps', () => {
   const legs = [
@@ -2322,8 +2441,7 @@ await check(
         },
       ],
     };
-    // 循环与单趟同口径（用户 2026-11-21 定，取代 2026-11-19 的机会式 min=0/max=Q）：
-    // 装卸步骤一律 min=max=计划量，缺料/减产时由步骤原地等待；同 ticker 的采购与链上卸货合并。
+    // 默认模式的基地定量装卸使用 min=max=计划量，同料号的采购与链上卸货合并。
     const expected = [
       { location: 'CX', steps: [{ kind: 'load', ticker: 'RAT', amount: 14 }] },
       { location: 'A', steps: [{ kind: 'load', ticker: 'RAT', amount: 2 }] },
@@ -2397,7 +2515,7 @@ await check('RT preflight reports unresolved waypoints and materials before crea
 });
 
 await check(
-  'RT writer skips matching defaults, edits differences, and adds UNLOAD_ALL in one request',
+  'RT writer checks defaults, writes ranged load and unload, and adds UNLOAD_ALL directly',
   async () => {
     socketMessages.length = 0;
     fixture.stations.CX = { address: { encoded: 'HOME|STA,CX' } };
@@ -2410,6 +2528,7 @@ await check(
           { kind: 'unload', ticker: 'H2O', amount: 4, minimum: 0 },
           { kind: 'refuel', tank: 'STL' },
           { kind: 'load', ticker: 'H2O', amount: 10 },
+          { kind: 'load', ticker: 'H2O', amount: 8, minimum: 0 },
         ],
       },
       {
@@ -2486,6 +2605,20 @@ await check(
       retain: 0,
     });
     await reply('ADD_STEP');
+    const optionalLoad = {
+      id: 's4',
+      type: 'LOAD',
+      material: { id: 'water' },
+      minimum: { type: 'ABSOLUTE', units: 1 },
+      maximum: { type: 'ABSOLUTE', units: 8 },
+      retain: 0,
+    };
+    first.steps.push(optionalLoad);
+    await reply('ADD_STEP');
+    optionalLoad.minimum.units = 0;
+    await reply('EDIT_LOAD_STEP');
+    assert.deepEqual(socketMessages.at(-1).payload.minimum, { type: 'ABSOLUTE', units: 0 });
+    assert.deepEqual(socketMessages.at(-1).payload.maximum, { type: 'ABSOLUTE', units: 8 });
     route.waypoints.push(second);
     await reply('ADD_WAYPOINT');
     second.preferences.useGateways = true;
@@ -2509,7 +2642,7 @@ await check(
     assert.equal(result.routeId, 'r1');
     assert.equal(result.repeats, false);
     assert.deepEqual(completedWaypoints, [0, 0, 1, 2]);
-    assert.equal(socketMessages.length, 12);
+    assert.equal(socketMessages.length, 14);
   },
 );
 
@@ -2701,6 +2834,42 @@ await check('loop rounds full trip hours up to whole provisioning days', async (
   }
 });
 
+await check(
+  'manual waypoint order drives ship subplans, loop estimates and native RT',
+  async () => {
+    const bs = bases().reverse();
+    const input = { originNaturalId: 'CX', capacity, bases: bs };
+    const stopIds = plan => plan.stops.map(stop => stop.naturalId);
+    assert.deepEqual(stopIds(planChainRoute(input)), ['A', 'B']);
+    const manual = planChainRoute({ ...input, manualBaseOrder: true });
+    assert.deepEqual(stopIds(manual), ['B', 'A']);
+    const parts = splitChainPlanAcrossShips(manual, [ship('S1')], bs, undefined, undefined, {
+      manualBaseOrder: true,
+    });
+    assert.deepEqual(stopIds(parts[0].plan), ['B', 'A']);
+    assert.deepEqual(
+      buildNativeWaypoints(parts[0].plan).map(stop => stop.location),
+      ['CX', 'B', 'A', 'CX'],
+    );
+
+    const loop = await computeLoopPlan(
+      { ...loopInput(bs), manualBaseOrder: true },
+      estimateInput => {
+        assert.deepEqual(
+          estimateInput.stops.map(stop => stop.naturalId),
+          ['B', 'A'],
+        );
+        return fakeEstimate(() => 12)(estimateInput);
+      },
+    );
+    assert.equal(loop.ok, true);
+    assert.deepEqual(
+      buildNativeWaypoints(loop.plan, false, true).map(stop => stop.location),
+      ['CX', 'B', 'A'],
+    );
+  },
+);
+
 await check('loop re-estimates when a heavier load crosses into the next day', async () => {
   const bs = bases();
   for (const base of bs) {
@@ -2736,6 +2905,8 @@ await check('loop declines conflicting day estimates and loads that no longer fi
   assert.equal(result.ok, false);
   assert.equal(result.supplyDays, 2);
   assert.match(result.reasons.join(' '), /2 天.*舱容/);
+  assert.deepEqual(result.previousTiming, { supplyDays: 1, flightHours: 25 });
+  assert.equal(result.estimate, undefined);
 });
 
 await check('loop rejects a one-day load that exceeds free cargo capacity before estimation', async () => {
@@ -2859,7 +3030,7 @@ await check('native RT merge: server repeats overrides local loop snapshot', () 
   assert.equal(fresh.cycleHours, undefined);
 });
 
-await check('native RT merge: load and exact unload amounts read from maximum', () => {
+await check('native RT merge preserves optional load and exact unload bounds', () => {
   const waypoint = steps => ({
     id: 'w0',
     destination: 'S|PLA|STA,B0',
@@ -2893,7 +3064,7 @@ await check('native RT merge: load and exact unload amounts read from maximum', 
   };
   const stepsOut = mergeRouteRecord(server, undefined, undefined).waypoints[0].steps;
   assert.deepEqual(stepsOut, [
-    { kind: 'load', ticker: 'RAT', amount: 50, capacity: undefined },
+    { kind: 'load', ticker: 'RAT', amount: 50, capacity: undefined, minimum: 0 },
     { kind: 'unload', ticker: 'RAT', amount: 50, capacity: undefined },
   ]);
 });
