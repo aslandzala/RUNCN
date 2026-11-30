@@ -187,7 +187,11 @@ export const COGC_PROGRAM_LABELS: Record<string, string> = {
   WORKFORCE_SCIENTISTS: '科学家',
 };
 
-export const COGC_PROGRAM_CODES = Object.keys(COGC_PROGRAM_LABELS);
+// 只保留产业项目：五个 WORKFORCE_* 是人口项目，选址时按「这里要招什么人」筛选没有意义，
+// 而且和下面的「失业人口」筛选是两回事，混在一起只会把下拉撑长。
+export const COGC_PROGRAM_CODES = Object.keys(COGC_PROGRAM_LABELS).filter(code =>
+  code.startsWith('ADVERTISING_'),
+);
 
 export function programLabel(code: string): string {
   return COGC_PROGRAM_LABELS[code] ?? code;
@@ -196,4 +200,111 @@ export function programLabel(code: string): string {
 /** 空闲地块（总 - 已用），搜索结果里最常看的一列。 */
 export function freePlots(planet: SearchPlanet): number {
   return Math.max(0, planet.plotsTotal - planet.plotsUsed);
+}
+
+/**
+ * 某颗星球的**失业人数**（不是比例）：选址时「这里还有 1,537 个先驱者没活干」
+ * 比「23.6%」有用——总人口不在表里，看到比例也没法换算。
+ */
+export interface Workforce {
+  pioneer: number;
+  settler: number;
+  technician: number;
+  engineer: number;
+  scientist: number;
+}
+
+interface RawPopr {
+  planet_natural_id: string;
+  next_population_pioneer: number;
+  next_population_settler: number;
+  next_population_technician: number;
+  next_population_engineer: number;
+  next_population_scientist: number;
+  unemployment_rate_pioneer: number;
+  unemployment_rate_settler: number;
+  unemployment_rate_technician: number;
+  unemployment_rate_engineer: number;
+  unemployment_rate_scientist: number;
+}
+
+const POPR_KEY = 'rp-psearch-popr-v2';
+const POPR_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+// 接口对单次批量有条数上限（实测 >200 报 "no more than 200 elements"）。
+const POPR_BATCH = 200;
+
+export interface PoprCache {
+  savedAt: number;
+  byPlanet: Record<string, Workforce>;
+}
+
+function readPoprStorage(): PoprCache | undefined {
+  try {
+    const text = window.localStorage.getItem(POPR_KEY);
+    if (text === null) {
+      return undefined;
+    }
+    const parsed = JSON.parse(text) as PoprCache;
+    if (typeof parsed.savedAt !== 'number' || typeof parsed.byPlanet !== 'object') {
+      return undefined;
+    }
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 缓存里的失业数据；过期或损坏时返回 undefined。 */
+export function readPopr(): PoprCache | undefined {
+  const cache = readPoprStorage();
+  if (cache === undefined || Date.now() - cache.savedAt >= POPR_TTL_MS) {
+    return undefined;
+  }
+  return cache;
+}
+
+/**
+ * 批量拉取失业数据。人口报告没有全量接口，但 `POST /data/planets/popr/` 收一个
+ * 星球编码数组，单次上限 200 条——比逐颗请求（4576 次）实际太多。
+ * 只有带人口报告的星球会出现在返回里，其余视为「暂无数据」。
+ */
+export async function refreshPopr(
+  planetIds: readonly string[],
+  onProgress?: (done: number, total: number) => void,
+): Promise<PoprCache> {
+  const byPlanet: Record<string, Workforce> = { ...(readPoprStorage()?.byPlanet ?? {}) };
+  const rate = (v: number) => (typeof v === 'number' && v > 0 ? Math.min(v, 1) : 0);
+  // 失业人数 = 人口 × 失业率；接口只给比例，这里换算成绝对人数。
+  const free = (population: number, ratio: number) =>
+    Math.max(0, Math.round((population ?? 0) * rate(ratio)));
+  let done = 0;
+  for (let i = 0; i < planetIds.length; i += POPR_BATCH) {
+    const chunk = planetIds.slice(i, i + POPR_BATCH);
+    const res = await fetch('https://api.prunplanner.org/data/planets/popr/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(chunk),
+    });
+    if (res.ok) {
+      const rows = (await res.json()) as RawPopr[];
+      for (const row of rows) {
+        byPlanet[row.planet_natural_id] = {
+          pioneer: free(row.next_population_pioneer, row.unemployment_rate_pioneer),
+          settler: free(row.next_population_settler, row.unemployment_rate_settler),
+          technician: free(row.next_population_technician, row.unemployment_rate_technician),
+          engineer: free(row.next_population_engineer, row.unemployment_rate_engineer),
+          scientist: free(row.next_population_scientist, row.unemployment_rate_scientist),
+        };
+      }
+    }
+    done += chunk.length;
+    onProgress?.(done, planetIds.length);
+  }
+  const cache: PoprCache = { savedAt: Date.now(), byPlanet };
+  try {
+    window.localStorage.setItem(POPR_KEY, JSON.stringify(cache));
+  } catch {
+    // 超配额就只留内存态。
+  }
+  return cache;
 }

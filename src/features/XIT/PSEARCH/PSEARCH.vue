@@ -20,7 +20,10 @@ import {
   isFresh,
   programLabel,
   readCache,
+  readPopr,
   refreshIndex,
+  refreshPopr,
+  type Workforce,
 } from './psearch-index';
 
 const cache = ref(readCache());
@@ -43,6 +46,28 @@ const needAdm = ref(false);
 const needShipyard = ref(false);
 const resourceTicker = ref('');
 const resourceDailyMin = ref<number | undefined>();
+
+// ── 失业人口（人口报告）──
+// 索引里没有人口字段，单独走 `POST /data/planets/popr/`（一次最多 200 颗），
+// 结果缓存 7 天。只在用户点「读取失业数据」时拉，平时不占带宽。
+const WF_KEYS = ['pioneer', 'settler', 'technician', 'engineer', 'scientist'] as const;
+type WorkforceKey = (typeof WF_KEYS)[number];
+
+const WF_LABELS: Record<WorkforceKey, string> = {
+  pioneer: '先驱者',
+  settler: '定居者',
+  technician: '技工',
+  engineer: '工程师',
+  scientist: '科学家',
+};
+
+const popr = ref<Record<string, Workforce>>(readPopr()?.byPlanet ?? {});
+const poprLoading = ref(false);
+const poprProgress = ref({ done: 0, total: 0 });
+const wfFilter = ref<Partial<Record<WorkforceKey, number>>>({});
+
+const hasPopr = computed(() => Object.keys(popr.value).length > 0);
+const wfActive = computed(() => WF_KEYS.some(key => wfFilter.value[key] !== undefined));
 
 const sortKey = ref<'fertility' | 'plots' | 'daily'>('fertility');
 const limit = ref(120);
@@ -96,6 +121,7 @@ function resetFilters() {
   needShipyard.value = false;
   resourceTicker.value = '';
   resourceDailyMin.value = undefined;
+  wfFilter.value = {};
   limit.value = 120;
 }
 
@@ -135,6 +161,9 @@ const activeFilterCount = computed(() => {
   if (resourceTicker.value !== '') {
     n++;
   }
+  if (wfActive.value) {
+    n++;
+  }
   return n;
 });
 
@@ -144,7 +173,13 @@ function dailyOf(planet: SearchPlanet, ticker: string): number {
   return hit === undefined ? 0 : hit.maxDaily;
 }
 
-const filtered = computed<SearchPlanet[]>(() => {
+/** 命中里还没读失业数据的颗数：启用失业筛选时这些星球不参与（避免误判为「不满足」）。 */
+const wfUnread = computed(() => {
+  const data = popr.value;
+  return matched.value.filter(planet => data[planet.id] === undefined).length;
+});
+
+const matched = computed<SearchPlanet[]>(() => {
   const all = cache.value?.planets ?? [];
   const word = keyword.value.trim().toLowerCase();
   const fert = fertilityMin.value;
@@ -227,6 +262,24 @@ const filtered = computed<SearchPlanet[]>(() => {
   return rows;
 });
 
+/** 在「已命中」之上套失业筛选：没读到人口数据的星球不参与。 */
+const filtered = computed<SearchPlanet[]>(() => {
+  if (!wfActive.value) {
+    return matched.value;
+  }
+  const data = popr.value;
+  return matched.value.filter(planet => {
+    const wf = data[planet.id];
+    if (wf === undefined) {
+      return false;
+    }
+    return WF_KEYS.every(key => {
+      const min = wfFilter.value[key];
+      return min === undefined || wf[key] >= min;
+    });
+  });
+});
+
 const visible = computed(() => filtered.value.slice(0, limit.value));
 
 // 「含资源」列的是**星球上的自然资源**（采掘场能挖的那些），不是全部物料：
@@ -265,6 +318,27 @@ function dataAge(): string {
   return hours < 24 ? `${hours} 小时前` : `${Math.round(hours / 24)} 天前`;
 }
 
+/**
+ * 拉取失业数据。人口报告没有全量接口，只能按星球批量问（一次上限 200 颗），
+ * 所以这里对索引里的全部星球整批拉一次，结果缓存 7 天；只在用户点按钮时触发。
+ */
+async function loadPopr() {
+  if (poprLoading.value || cache.value === undefined) {
+    return;
+  }
+  poprLoading.value = true;
+  poprProgress.value = { done: 0, total: cache.value.planets.length };
+  try {
+    const ids = cache.value.planets.map(planet => planet.id);
+    const result = await refreshPopr(ids, (done, total) => {
+      poprProgress.value = { done, total };
+    });
+    popr.value = result.byPlanet;
+  } finally {
+    poprLoading.value = false;
+  }
+}
+
 async function reload(force: boolean) {
   if (loading.value) {
     return;
@@ -297,6 +371,15 @@ function openPlan(planet: SearchPlanet) {
 
 function openCommand(command: string) {
   showBuffer(`XIT ${command}`);
+}
+
+/** 五个劳动力类型的**失业人数**，压成一行小字（没读到该星球时返回 undefined）。 */
+function workforceLine(planet: SearchPlanet): string | undefined {
+  const data = popr.value[planet.id];
+  if (data === undefined) {
+    return undefined;
+  }
+  return WF_KEYS.map(key => data[key]).join('·');
 }
 
 /** 主要资源：按满配日产取前三，气态星水的日产也算在内。 */
@@ -486,9 +569,39 @@ function topResources(planet: SearchPlanet) {
         </div>
       </div>
 
+      <div :class="$style.filterRow">
+        <div :class="[$style.field, $style.fieldWide]">
+          <span>失业人数 ≥（人）</span>
+          <div :class="$style.chips">
+            <label v-for="key in WF_KEYS" :key="key" :class="$style.wfItem">
+              <span :class="$style.wfLabel">{{ WF_LABELS[key] }}</span>
+              <input
+                v-model.number="wfFilter[key]"
+                :class="$style.wfInput"
+                type="number"
+                min="0"
+                step="50"
+                placeholder="—" />
+            </label>
+            <PrunButton dark :disabled="poprLoading || !cache" @click="loadPopr">
+              {{
+                poprLoading
+                  ? `读取中 ${poprProgress.done}/${poprProgress.total}`
+                  : hasPopr
+                    ? '重新读取失业数据'
+                    : '读取失业数据'
+              }}
+            </PrunButton>
+          </div>
+        </div>
+      </div>
+
       <div :class="$style.filterFooter">
         <span :class="$style.count">
           命中 <b>{{ filtered.length.toLocaleString() }}</b> 颗
+          <template v-if="wfActive && wfUnread > 0">
+            （还有 {{ wfUnread.toLocaleString() }} 颗没读到失业数据，已排除）
+          </template>
           <template v-if="activeFilterCount > 0"> · 已启用 {{ activeFilterCount }} 项条件</template>
         </span>
         <PrunButton dark :disabled="activeFilterCount === 0" @click="resetFilters"
@@ -505,6 +618,11 @@ function topResources(planet: SearchPlanet) {
             <th>类型</th>
             <th :class="$style.num">肥沃</th>
             <th>COGC</th>
+            <th
+              :class="$style.num"
+              data-tooltip="先驱者 · 定居者 · 技工 · 工程师 · 科学家的失业人数">
+              失业人数
+            </th>
             <th :class="$style.num">空闲/总地块</th>
             <th>主要资源（满配日产）</th>
             <th>操作</th>
@@ -534,6 +652,7 @@ function topResources(planet: SearchPlanet) {
               </template>
               <span v-else :class="$style.muted">—</span>
             </td>
+            <td :class="[$style.num, $style.wfCell]">{{ workforceLine(planet) ?? '—' }}</td>
             <td :class="$style.num">{{ freePlots(planet) }} / {{ planet.plotsTotal }}</td>
             <td :class="$style.resCell">
               <template v-for="(res, index) in topResources(planet)" :key="res.ticker">
@@ -682,6 +801,35 @@ function topResources(planet: SearchPlanet) {
 .chipOn {
   border-color: rgb(112, 160, 214);
   background: rgba(112, 160, 214, 0.22);
+}
+
+.wfItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.wfLabel {
+  color: rgb(167, 176, 183);
+  font-size: 10.5px;
+}
+
+.wfInput {
+  width: 46px;
+  height: 20px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 2px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  text-align: right;
+  padding: 0 3px;
+}
+
+.wfCell {
+  color: rgb(150, 170, 190);
+  font-size: 10.5px;
 }
 
 .filterFooter {
