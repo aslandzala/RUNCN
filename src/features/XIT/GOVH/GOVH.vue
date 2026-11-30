@@ -1524,8 +1524,7 @@ onUnmounted(() => {
    但那两圈装饰色要去掉——
    · 行容器 FormComponent__containerActive 被主题刷了 --rp-skin-active-bg
      （实测 rgb(207,224,238) 浅蓝），是「框外那块色」；
-   · label 是 rgb(51,86,111) 深色块 + 白字，是「标签底色」。
-   都改成透明/跟随正文色，只留文字和边框。两个页签都在这个根里，一并生效。 */
+   只清这一层；label 上的深色强调底保留（用户要求）。两个页签都在这个根里。 */
 .root :global([class*='FormComponent__containerActive']),
 .root :global([class*='forms__active']) {
   --rp-skin-active-bg: transparent;
@@ -1536,13 +1535,8 @@ onUnmounted(() => {
   --rp-cc-table-row-selected: transparent;
 }
 
-.root :global([class*='FormComponent__containerActive'] label),
-.root :global([class*='forms__active'] label) {
-  background-color: transparent !important;
-  color: var(--rp-cc-text-primary, #26333d) !important;
-  box-shadow: none !important;
-  border-radius: 0;
-}
+/* 标签（管理的政府 / 起点 / 送货星球…）的深色强调底保留：那是这一行的标题块，
+   去掉反而分不清标签和值。只清掉行容器的底色。 */
 .titleRow {
   display: flex;
   align-items: baseline;
