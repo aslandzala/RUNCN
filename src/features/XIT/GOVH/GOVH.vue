@@ -1520,15 +1520,28 @@ onUnmounted(() => {
   min-width: 0;
 }
 
-/* 表单控件（管理的政府下拉、起点、送货星球、维生预期…）在主题下是白色实底，
-   和面板底色对不上，看起来像贴了一排白补丁。把主题给 input/select 上背景用的
-   那个变量在这些控件上指成透明——主题规则照旧命中，只是解析成透明，仍然保留
-   细边框勾出边界。复选框排除在外：透明底会让勾选框在未选中时彻底看不见。
-   两个页签都在这个根里，建造页的控件一并生效。 */
-.root :global(input:not([type='checkbox']):not([type='radio'])),
-.root :global(select),
-.root :global(textarea) {
-  --rp-cc-control-bg: transparent;
+/* GOVH 的表单行要「平」：控件本身保持主题的白色底（下拉框也是白的），
+   但那两圈装饰色要去掉——
+   · 行容器 FormComponent__containerActive 被主题刷了 --rp-skin-active-bg
+     （实测 rgb(207,224,238) 浅蓝），是「框外那块色」；
+   · label 是 rgb(51,86,111) 深色块 + 白字，是「标签底色」。
+   都改成透明/跟随正文色，只留文字和边框。两个页签都在这个根里，一并生效。 */
+.root :global([class*='FormComponent__containerActive']),
+.root :global([class*='forms__active']) {
+  --rp-skin-active-bg: transparent;
+  /* 主题里真正刷这块底的是 theme-ceramic 的另一条：
+     [class*='FormComponent__containerActive'] { background-color:
+     var(--rp-cc-table-row-selected) }，它直接引用色号、不走 --rp-skin-active-bg。
+     所以这个变量也得在本行上指成透明，否则改了 --rp-skin-active-bg 看不出变化。 */
+  --rp-cc-table-row-selected: transparent;
+}
+
+.root :global([class*='FormComponent__containerActive'] label),
+.root :global([class*='forms__active'] label) {
+  background-color: transparent !important;
+  color: var(--rp-cc-text-primary, #26333d) !important;
+  box-shadow: none !important;
+  border-radius: 0;
 }
 .titleRow {
   display: flex;
