@@ -890,7 +890,9 @@ onUnmounted(() => {
 .columns {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  /* 两栏等高：分界线（右栏 border-left）要贯穿整栏，用 flex-start 时线只到右栏
+     自己内容的底部，看起来是半截线。 */
+  align-items: stretch;
   gap: 0.75rem;
   /* 供下面的 @container 使用：只有两栏真并排时才画分界线，堆叠时不画。 */
   container-type: inline-size;
