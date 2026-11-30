@@ -1678,7 +1678,7 @@ onUnmounted(() => {
    卡住阈值（330×2 + gap 10 = 670）。颜色与 REPD / 建造页同款中性灰。 */
 @container (min-width: 670px) {
   .reportGrid > :nth-child(2) {
-    border-left: 1px solid rgba(90, 110, 128, 0.42);
+    border-left: 1px solid var(--rp-cc-border-strong, rgba(90, 110, 128, 0.45));
     padding-left: 8px;
   }
 }
@@ -1805,7 +1805,7 @@ onUnmounted(() => {
 /* 两段注记在同款两栏里，同样只在并排时画分界线。 */
 @container (min-width: 670px) {
   .notesGrid > :nth-child(2) {
-    border-left: 1px solid rgba(90, 110, 128, 0.42);
+    border-left: 1px solid var(--rp-cc-border-strong, rgba(90, 110, 128, 0.45));
     padding-left: 8px;
   }
 }

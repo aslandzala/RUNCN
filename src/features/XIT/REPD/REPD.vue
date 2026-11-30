@@ -892,7 +892,7 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
   /* 两栏分界：原来只靠 .layout 的 8px gap 留白，窗口一宽就看不出边界。
      中性灰细线不参与主题配色改写，深浅主题都成立；.layout 是 stretch，
      这条线自然贯穿整栏高度。 */
-  border-left: 1px solid rgba(90, 110, 128, 0.42);
+  border-left: 1px solid var(--rp-cc-border-strong, rgba(90, 110, 128, 0.45));
 }
 
 /* 堆叠成单栏时：
@@ -915,7 +915,7 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
 
   .side {
     border-left: 0;
-    border-top: 1px solid rgba(90, 110, 128, 0.42);
+    border-top: 1px solid var(--rp-cc-border-strong, rgba(90, 110, 128, 0.45));
     padding-top: 0.375rem;
   }
 }

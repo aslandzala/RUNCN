@@ -773,7 +773,7 @@ onUnmounted(() => {
       <div :class="[$style.column, $style.columnRight]">
         <SectionHeader>物料清单</SectionHeader>
         <div :class="$style.toolbar">
-          <Active label="送货星球">
+          <Active label="送货星球" :class="$style.planetField">
             <TextInput
               v-model="destination"
               :class="$style.planetInput"
@@ -905,7 +905,7 @@ onUnmounted(() => {
    并排至少要 732px，堆叠时不画线。 */
 @container (min-width: 740px) {
   .columnRight {
-    border-left: 1px solid rgba(90, 110, 128, 0.42);
+    border-left: 1px solid var(--rp-cc-border-strong, rgba(90, 110, 128, 0.45));
     padding-left: 8px;
   }
 }
@@ -1049,15 +1049,49 @@ onUnmounted(() => {
 
 /* 按钮组靠右：与「送货星球」同一行，margin-left:auto 把它推到右侧；
    按钮高 19px、输入框连同 label 更高，用 flex-end 让底边对齐。 */
+/* 「送货星球」这一行很容易挤：标签 + 输入框 + 三个按钮。输入框原来写死 9em，
+   在右栏只有 360~410px 时凑不够一行，按钮就被挤到第二行，窗口一宽一窄来回跳。
+   改成可伸缩的字段：给按钮组让位，能一行就一行。 */
+.planetField {
+  /* 「送货星球」字段吃掉剩余宽度，按 140px 起算、并且不允许再往下压：
+     实测去掉下限后，靠 margin-left:auto 吃掉剩余空间，输入框会被挤到 10px。
+     140px 是「标签 + 还能看清一个编码」的下限。 */
+  flex: 1 1 150px;
+  min-width: 150px;
+}
+
+/* 游戏表单的 label 是固定 140px 宽（FormComponent 的栅格对齐用），在工具栏这一行里
+   它一个人就吃掉大半宽度，右栏 360px 时输入框只剩 10px。这里改成随文字宽度。 */
+.planetField label {
+  width: auto;
+  min-width: 0;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.planetField input {
+  width: 100%;
+  min-width: 0;
+}
+
+/* 按钮组永远不压缩、不换行：宁可整组落到下一行，也不能被挤扁。
+   不再用 margin-left:auto 顶到右边——那个 auto 会吃掉剩余空间，把输入框挤没；
+   改成让左边的字段 flex-grow 撑开，按钮自然被推到行尾。 */
 .actionBar {
   display: flex;
   align-items: center;
   gap: 0.4rem;
-  margin-left: auto;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+
+.actionBar :global(button) {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .planetInput {
-  width: 9em;
+  width: 100%;
 }
 
 .tableWrap {
