@@ -52,7 +52,19 @@ const filter = ref<FilterKey>('all');
 // 不用 useTileState——磁贴状态在关掉磁贴时会被游戏连 state 一起删掉（tileRemoved →
 // removeTileState），关窗重开其实保不住；维修方案通常隔一段时间才执行，必须跨窗口保留。
 userData.settings.repairPlan ??= {};
-const savedSelections = userData.settings.repairPlan;
+// 不要缓存 `settings.repairPlan` 的引用：导入配置 / 恢复备份会用 Object.assign 换掉
+// 整个 settings 对象，缓存的引用会指向已脱离的旧对象——之后的勾选写进去不会报错，
+// 但也不会被保存。每次都从当前 settings 上取。
+function savedPlan(): Record<string, string[]> {
+  const current = userData.settings.repairPlan;
+  if (current === undefined || current === null) {
+    userData.settings.repairPlan = {};
+  }
+  return userData.settings.repairPlan;
+}
+
+// 用户是否在这个基地上手动改过勾选：只有没改过时，数据从「未就绪」变「就绪」才重算默认值。
+const userTouched = ref(false);
 const selectedSiteId = computed<string | undefined>({
   get: () => userData.settings.repairSite || undefined,
   set: value => {
@@ -239,11 +251,12 @@ watch(
     const base = selected.value;
     // 切换基地后，上一次维修的反馈文案不再适用，清空避免误导。
     repairMessage.value = undefined;
+    userTouched.value = false;
     if (!base || siteId === undefined) {
       selectedTypes.value = new Set();
       return;
     }
-    const stored = savedSelections[siteId];
+    const stored = savedPlan()[siteId];
     // 有记录就一律照用，**不拿「和默认值是否相等」去删**：默认值本身是暂定的——
     // 价格 / 生产数据未就绪时 entries.ts 会把 dueIn 记成 Infinity，默认勾选变空集，
     // 于是玩家手动「全部取消」留下的 `[]` 会被当成冗余删掉，数据就绪后又自动勾回来。
@@ -262,6 +275,25 @@ watch(
   { immediate: true },
 );
 
+// 首次打开基地时价格 / 生产数据可能还没到位，entries.ts 会把 dueIn 记成 Infinity，
+// 默认勾选于是是空集；数据到位后 siteId 没变，上面那个 watch 不会再跑，购物清单
+// 就一直空着。这里盯住 dueIn 序列：只在「用户没手动改过、也没有保存记录」时重算，
+// 避免把玩家刚取消的勾选又勾回来。
+watch(
+  () => (selected.value?.types ?? []).map(type => type.dueIn).join('|'),
+  () => {
+    const base = selected.value;
+    const siteId = base?.siteId;
+    if (base === undefined || siteId === undefined || userTouched.value) {
+      return;
+    }
+    if (Array.isArray(savedPlan()[siteId])) {
+      return;
+    }
+    selectedTypes.value = defaultSelectedTypes(base);
+  },
+);
+
 // 只记「用户手动改过的」勾选：打开面板自动套默认值不写盘，否则每个看过的基地都会
 // 留下一条记录，等于把默认值固化成用户选择（新到期类型不再自动勾上）。
 function persistSelection() {
@@ -269,7 +301,8 @@ function persistSelection() {
   if (siteId === undefined) {
     return;
   }
-  savedSelections[siteId] = [...selectedTypes.value].sort();
+  userTouched.value = true;
+  savedPlan()[siteId] = [...selectedTypes.value].sort();
 }
 
 // 同一基地可能同时开着两个 XIT REPD（独立窗口 + FB 面板内嵌）：勾选是各磁贴的本地
@@ -277,7 +310,7 @@ function persistSelection() {
 // 下次它写盘就会把别人刚勾上的类型整组覆盖掉（A 勾了 SE，B 再勾一样东西，SE 就没了）。
 // 这里盯住共享记录本身，外部改动一进来就同步到本磁贴；自己写盘时值相同，不会来回抖。
 watch(
-  () => (selected.value?.siteId === undefined ? undefined : savedSelections[selected.value.siteId]),
+  () => (selected.value?.siteId === undefined ? undefined : savedPlan()[selected.value.siteId]),
   stored => {
     const base = selected.value;
     // 旧版 REPP 也用过 settings.repairPlan，值可能是对象而不是数组。这里同样要
