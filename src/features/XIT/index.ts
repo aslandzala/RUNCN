@@ -56,6 +56,7 @@ import './WFOR/WFOR';
 import './WINV/WINV';
 import './PLAN/JH';
 import './PROD/PROD';
+import './PSEARCH/PSEARCH';
 import './PWARN/PWARN';
 import './PROFIT';
 import './RECIPE/RECIPE';

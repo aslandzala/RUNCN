@@ -1,0 +1,803 @@
+<script setup lang="ts">
+// XIT PSEARCH：按条件搜索星球，挑一颗用来开新基地。
+//
+// 数据是 PRUNplanner 的公开搜索索引（见 psearch-index.ts 里的说明），不是游戏实时
+// 数据，所以界面顶端一直显示「数据时间 + 星球总数」，并且提供「更新数据」。
+// 选中一颗星球后直接跳到 XIT BPLAN <星球>（基地规划），建材 / 产业 / 方案列表
+// 也从这里一键进入，省掉「记住编码再敲命令」这一步。
+import SectionHeader from '@src/components/SectionHeader.vue';
+import PrunButton from '@src/components/PrunButton.vue';
+import TextInput from '@src/components/forms/TextInput.vue';
+import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
+import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
+import { getMaterialName } from '@src/infrastructure/prun-ui/i18n';
+import { fixed02 } from '@src/utils/format';
+import {
+  COGC_PROGRAM_CODES,
+  type PlanetTrait,
+  type SearchPlanet,
+  freePlots,
+  isFresh,
+  programLabel,
+  readCache,
+  refreshIndex,
+} from './psearch-index';
+
+const cache = ref(readCache());
+const loading = ref(false);
+const error = ref<string | undefined>();
+
+// ── 筛选条件 ──
+const keyword = ref('');
+const surfaceMode = ref<'any' | 'rock' | 'gas'>('any');
+const fertilityMin = ref<number | undefined>();
+const freePlotsMin = ref<number | undefined>();
+const gravityFilter = ref(new Set<PlanetTrait>());
+const pressureFilter = ref(new Set<PlanetTrait>());
+const temperatureFilter = ref(new Set<PlanetTrait>());
+const programFilter = ref(new Set<string>());
+const needLocalMarket = ref(false);
+const needCogc = ref(false);
+const needWarehouse = ref(false);
+const needAdm = ref(false);
+const needShipyard = ref(false);
+const resourceTicker = ref('');
+const resourceDailyMin = ref<number | undefined>();
+
+const sortKey = ref<'fertility' | 'plots' | 'daily'>('fertility');
+const limit = ref(120);
+
+const TRAIT_LABELS: Record<PlanetTrait, string> = { LOW: '低', NORMAL: '中', HIGH: '高' };
+const TRAITS: PlanetTrait[] = ['LOW', 'NORMAL', 'HIGH'];
+
+const traitFilters = {
+  gravity: gravityFilter,
+  pressure: pressureFilter,
+  temperature: temperatureFilter,
+} as const;
+
+type TraitFilterKey = keyof typeof traitFilters;
+
+/** 模板里 ref 会被自动解包（拿到的是 Set 本身），所以按名字取 ref 再改。 */
+function toggleTrait(kind: TraitFilterKey, trait: PlanetTrait) {
+  const target = traitFilters[kind];
+  const next = new Set(target.value);
+  if (next.has(trait)) {
+    next.delete(trait);
+  } else {
+    next.add(trait);
+  }
+  target.value = next;
+}
+
+function toggleProgram(code: string) {
+  const next = new Set(programFilter.value);
+  if (next.has(code)) {
+    next.delete(code);
+  } else {
+    next.add(code);
+  }
+  programFilter.value = next;
+}
+
+function resetFilters() {
+  keyword.value = '';
+  surfaceMode.value = 'any';
+  fertilityMin.value = undefined;
+  freePlotsMin.value = undefined;
+  gravityFilter.value = new Set();
+  pressureFilter.value = new Set();
+  temperatureFilter.value = new Set();
+  programFilter.value = new Set();
+  needLocalMarket.value = false;
+  needCogc.value = false;
+  needWarehouse.value = false;
+  needAdm.value = false;
+  needShipyard.value = false;
+  resourceTicker.value = '';
+  resourceDailyMin.value = undefined;
+  limit.value = 120;
+}
+
+const activeFilterCount = computed(() => {
+  let n = 0;
+  if (keyword.value.trim() !== '') {
+    n++;
+  }
+  if (surfaceMode.value !== 'any') {
+    n++;
+  }
+  if (fertilityMin.value !== undefined) {
+    n++;
+  }
+  if (freePlotsMin.value !== undefined) {
+    n++;
+  }
+  n += gravityFilter.value.size > 0 ? 1 : 0;
+  n += pressureFilter.value.size > 0 ? 1 : 0;
+  n += temperatureFilter.value.size > 0 ? 1 : 0;
+  n += programFilter.value.size > 0 ? 1 : 0;
+  if (needLocalMarket.value) {
+    n++;
+  }
+  if (needCogc.value) {
+    n++;
+  }
+  if (needWarehouse.value) {
+    n++;
+  }
+  if (needAdm.value) {
+    n++;
+  }
+  if (needShipyard.value) {
+    n++;
+  }
+  if (resourceTicker.value !== '') {
+    n++;
+  }
+  return n;
+});
+
+/** 资源条件下限：勾了物料才算，日产按「满配上限」比较更符合「这星球值不值得来」。 */
+function dailyOf(planet: SearchPlanet, ticker: string): number {
+  const hit = planet.resources.find(r => r.ticker === ticker);
+  return hit === undefined ? 0 : hit.maxDaily;
+}
+
+const filtered = computed<SearchPlanet[]>(() => {
+  const all = cache.value?.planets ?? [];
+  const word = keyword.value.trim().toLowerCase();
+  const fert = fertilityMin.value;
+  const plots = freePlotsMin.value;
+  const ticker = resourceTicker.value;
+  const dailyMin = resourceDailyMin.value;
+  const rows = all.filter(p => {
+    if (surfaceMode.value === 'rock' && !p.surface) {
+      return false;
+    }
+    if (surfaceMode.value === 'gas' && p.surface) {
+      return false;
+    }
+    if (fert !== undefined && p.fertility * 100 < fert) {
+      return false;
+    }
+    if (plots !== undefined && freePlots(p) < plots) {
+      return false;
+    }
+    if (gravityFilter.value.size > 0 && !gravityFilter.value.has(p.gravity)) {
+      return false;
+    }
+    if (pressureFilter.value.size > 0 && !pressureFilter.value.has(p.pressure)) {
+      return false;
+    }
+    if (temperatureFilter.value.size > 0 && !temperatureFilter.value.has(p.temperature)) {
+      return false;
+    }
+    if (programFilter.value.size > 0) {
+      // COGC 项目按「正在执行或已排期」匹配：只看 status 会把 PLANNED 的漏掉。
+      const has = p.cogcPrograms.some(code => programFilter.value.has(code));
+      if (!has) {
+        return false;
+      }
+    }
+    if (needLocalMarket.value && !p.hasLocalMarket) {
+      return false;
+    }
+    if (needCogc.value && !p.hasCogc) {
+      return false;
+    }
+    if (needWarehouse.value && !p.hasWarehouse) {
+      return false;
+    }
+    if (needAdm.value && !p.hasAdm) {
+      return false;
+    }
+    if (needShipyard.value && !p.hasShipyard) {
+      return false;
+    }
+    if (ticker !== '') {
+      const daily = dailyOf(p, ticker);
+      if (daily <= 0) {
+        return false;
+      }
+      if (dailyMin !== undefined && daily < dailyMin) {
+        return false;
+      }
+    }
+    if (word !== '') {
+      const hay = `${p.id} ${p.name}`.toLowerCase();
+      if (!hay.includes(word)) {
+        return false;
+      }
+    }
+    return true;
+  });
+  rows.sort((a, b) => {
+    if (sortKey.value === 'plots') {
+      return freePlots(b) - freePlots(a);
+    }
+    if (sortKey.value === 'daily') {
+      if (ticker === '') {
+        return freePlots(b) - freePlots(a);
+      }
+      return dailyOf(b, ticker) - dailyOf(a, ticker);
+    }
+    return b.fertility - a.fertility;
+  });
+  return rows;
+});
+
+const visible = computed(() => filtered.value.slice(0, limit.value));
+
+const materialOptions = computed(() => {
+  const list = materialsStore.all.value ?? [];
+  return list
+    .map(m => ({ value: m.ticker, label: `${m.ticker} · ${getMaterialName(m) ?? m.ticker}` }))
+    .sort((a, b) => a.value.localeCompare(b.value));
+});
+
+function dataAge(): string {
+  const savedAt = cache.value?.savedAt;
+  if (savedAt === undefined) {
+    return '未读取';
+  }
+  const mins = Math.round((Date.now() - savedAt) / 60000);
+  if (mins < 1) {
+    return '刚刚';
+  }
+  if (mins < 60) {
+    return `${mins} 分钟前`;
+  }
+  const hours = Math.round(mins / 60);
+  return hours < 24 ? `${hours} 小时前` : `${Math.round(hours / 24)} 天前`;
+}
+
+async function reload(force: boolean) {
+  if (loading.value) {
+    return;
+  }
+  loading.value = true;
+  error.value = undefined;
+  try {
+    cache.value = await refreshIndex();
+  } catch (e) {
+    error.value = `读取行星索引失败：${String((e as Error).message ?? e)}`;
+  } finally {
+    loading.value = false;
+  }
+  return force;
+}
+
+onMounted(() => {
+  const cached = cache.value;
+  if (cached === undefined || !isFresh(cached)) {
+    void reload(false);
+  }
+});
+
+// ── 联动其它 XIT 命令 ──
+// BPLAN 收星球标识符参数，直接带着这颗星球打开规划页；其余三个按自己的数据源工作，
+// 只是省掉用户手敲命令。
+function openPlan(planet: SearchPlanet) {
+  showBuffer(`XIT BPLAN ${planet.id}`);
+}
+
+function openCommand(command: string) {
+  showBuffer(`XIT ${command}`);
+}
+
+/** 主要资源：按满配日产取前三，气态星水的日产也算在内。 */
+function topResources(planet: SearchPlanet) {
+  return [...planet.resources]
+    .filter(r => r.maxDaily > 0)
+    .sort((a, b) => b.maxDaily - a.maxDaily)
+    .slice(0, 3);
+}
+</script>
+
+<template>
+  <div :class="$style.root">
+    <SectionHeader>行星搜索</SectionHeader>
+
+    <div :class="$style.statusRow">
+      <span :class="$style.statusText">
+        {{
+          cache
+            ? `${cache.planets.length.toLocaleString()} 颗星球 · 数据 ${dataAge()}`
+            : '尚未读取数据'
+        }}
+        <span :class="$style.statusHint">来自 PRUNplanner 公开索引，非游戏实时数据</span>
+      </span>
+      <PrunButton dark :disabled="loading" @click="reload(true)">
+        {{ loading ? '读取中…' : '更新数据' }}
+      </PrunButton>
+    </div>
+
+    <div v-if="error" :class="$style.error">{{ error }}</div>
+
+    <div :class="$style.filters">
+      <div :class="$style.filterRow">
+        <label :class="$style.field">
+          <span>星球 / 星系</span>
+          <TextInput v-model="keyword" placeholder="名称或 ID" />
+        </label>
+        <label :class="$style.field">
+          <span>地表</span>
+          <select v-model="surfaceMode" :class="$style.select">
+            <option value="any">任意</option>
+            <option value="rock">岩质（可建基地）</option>
+            <option value="gas">气态</option>
+          </select>
+        </label>
+        <label :class="$style.field">
+          <span>肥沃度 ≥</span>
+          <input
+            v-model.number="fertilityMin"
+            :class="$style.number"
+            type="number"
+            min="0"
+            max="40"
+            placeholder="%" />
+        </label>
+        <label :class="$style.field">
+          <span>空闲地块 ≥</span>
+          <input
+            v-model.number="freePlotsMin"
+            :class="$style.number"
+            type="number"
+            min="0"
+            placeholder="块" />
+        </label>
+      </div>
+
+      <div :class="$style.filterRow">
+        <div :class="$style.field">
+          <span>重力</span>
+          <div :class="$style.chips">
+            <button
+              v-for="trait in TRAITS"
+              :key="`g-${trait}`"
+              type="button"
+              :class="[$style.chip, gravityFilter.has(trait) && $style.chipOn]"
+              @click="toggleTrait('gravity', trait)">
+              {{ TRAIT_LABELS[trait] }}
+            </button>
+          </div>
+        </div>
+        <div :class="$style.field">
+          <span>气压</span>
+          <div :class="$style.chips">
+            <button
+              v-for="trait in TRAITS"
+              :key="`p-${trait}`"
+              type="button"
+              :class="[$style.chip, pressureFilter.has(trait) && $style.chipOn]"
+              @click="toggleTrait('pressure', trait)">
+              {{ TRAIT_LABELS[trait] }}
+            </button>
+          </div>
+        </div>
+        <div :class="$style.field">
+          <span>温度</span>
+          <div :class="$style.chips">
+            <button
+              v-for="trait in TRAITS"
+              :key="`t-${trait}`"
+              type="button"
+              :class="[$style.chip, temperatureFilter.has(trait) && $style.chipOn]"
+              @click="toggleTrait('temperature', trait)">
+              {{ TRAIT_LABELS[trait] }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div :class="$style.filterRow">
+        <div :class="[$style.field, $style.fieldWide]">
+          <span>COGC 项目</span>
+          <div :class="$style.chips">
+            <button
+              v-for="code in COGC_PROGRAM_CODES"
+              :key="code"
+              type="button"
+              :class="[$style.chip, programFilter.has(code) && $style.chipOn]"
+              @click="toggleProgram(code)">
+              {{ programLabel(code) }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div :class="$style.filterRow">
+        <div :class="$style.field">
+          <span>必须有</span>
+          <div :class="$style.chips">
+            <button
+              type="button"
+              :class="[$style.chip, needLocalMarket && $style.chipOn]"
+              @click="needLocalMarket = !needLocalMarket"
+              >LM</button
+            >
+            <button
+              type="button"
+              :class="[$style.chip, needCogc && $style.chipOn]"
+              @click="needCogc = !needCogc"
+              >COGC</button
+            >
+            <button
+              type="button"
+              :class="[$style.chip, needWarehouse && $style.chipOn]"
+              @click="needWarehouse = !needWarehouse"
+              >WAR</button
+            >
+            <button
+              type="button"
+              :class="[$style.chip, needAdm && $style.chipOn]"
+              @click="needAdm = !needAdm"
+              >ADM</button
+            >
+            <button
+              type="button"
+              :class="[$style.chip, needShipyard && $style.chipOn]"
+              @click="needShipyard = !needShipyard"
+              >SHY</button
+            >
+          </div>
+        </div>
+        <label :class="$style.field">
+          <span>含资源</span>
+          <select v-model="resourceTicker" :class="$style.select">
+            <option value="">不限</option>
+            <option v-for="option in materialOptions" :key="option.value" :value="option.value">
+              {{ option.label }}
+            </option>
+          </select>
+        </label>
+        <label :class="$style.field">
+          <span>满配日产 ≥</span>
+          <input
+            v-model.number="resourceDailyMin"
+            :class="$style.number"
+            type="number"
+            min="0"
+            :disabled="resourceTicker === ''"
+            placeholder="/天" />
+        </label>
+        <div :class="$style.field">
+          <span>排序</span>
+          <select v-model="sortKey" :class="$style.select">
+            <option value="fertility">肥沃度</option>
+            <option value="plots">空闲地块</option>
+            <option value="daily">选定资源日产</option>
+          </select>
+        </div>
+      </div>
+
+      <div :class="$style.filterFooter">
+        <span :class="$style.count">
+          命中 <b>{{ filtered.length.toLocaleString() }}</b> 颗
+          <template v-if="activeFilterCount > 0"> · 已启用 {{ activeFilterCount }} 项条件</template>
+        </span>
+        <PrunButton dark :disabled="activeFilterCount === 0" @click="resetFilters"
+          >重置条件</PrunButton
+        >
+      </div>
+    </div>
+
+    <div :class="$style.tableWrap">
+      <table :class="$style.table">
+        <thead>
+          <tr>
+            <th>星球</th>
+            <th>类型</th>
+            <th :class="$style.num">肥沃</th>
+            <th>COGC</th>
+            <th :class="$style.num">空闲/总地块</th>
+            <th>主要资源（满配日产）</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="planet in visible"
+            :key="planet.id"
+            :class="$style.row"
+            @click="openPlan(planet)">
+            <td :class="$style.planetCell">
+              <strong>{{ planet.id }}</strong>
+              <span v-if="planet.name !== planet.id">{{ planet.name }}</span>
+            </td>
+            <td :class="$style.typeCell">
+              {{ planet.surface ? '岩质' : '气态' }}
+              <span v-if="planet.hasCogc" :class="$style.tag">COGC</span>
+              <span v-if="planet.hasLocalMarket" :class="$style.tag">LM</span>
+            </td>
+            <td :class="$style.num">{{
+              planet.fertility >= 0 ? `${fixed02(planet.fertility * 100)}%` : '—'
+            }}</td>
+            <td :class="$style.cogcCell">
+              <template v-if="planet.cogcPrograms.length > 0">
+                {{ planet.cogcPrograms.map(programLabel).join(' · ') }}
+              </template>
+              <span v-else :class="$style.muted">—</span>
+            </td>
+            <td :class="$style.num">{{ freePlots(planet) }} / {{ planet.plotsTotal }}</td>
+            <td :class="$style.resCell">
+              <span v-for="res in topResources(planet)" :key="res.ticker" :class="$style.res">
+                {{ res.ticker }} <b>{{ fixed02(res.maxDaily) }}</b>
+              </span>
+            </td>
+            <td :class="$style.actions" @click.stop>
+              <button type="button" :class="$style.action" @click="openPlan(planet)">规划</button>
+              <button type="button" :class="$style.action" @click="openCommand('BMAT')"
+                >建材</button
+              >
+              <button type="button" :class="$style.action" @click="openCommand('IND')">产业</button>
+              <button type="button" :class="$style.action" @click="openCommand('JH')">方案</button>
+            </td>
+          </tr>
+          <tr v-if="visible.length === 0">
+            <td colspan="7" :class="$style.empty">
+              {{
+                cache ? '没有符合条件的星球，放宽一些条件试试。' : '点「更新数据」读取行星索引。'
+              }}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div v-if="filtered.length > visible.length" :class="$style.moreRow">
+      <PrunButton dark @click="limit += 200">
+        再显示 200 条（还有 {{ filtered.length - visible.length }} 条）
+      </PrunButton>
+    </div>
+  </div>
+</template>
+
+<style module>
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 12px;
+  min-width: 0;
+}
+
+.statusRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.statusText {
+  flex: 1;
+  min-width: 0;
+  color: rgb(167, 176, 183);
+  font-size: 11px;
+}
+
+.statusHint {
+  margin-left: 6px;
+  opacity: 0.75;
+}
+
+.error {
+  padding: 4px 6px;
+  border: 1px solid rgba(196, 92, 84, 0.45);
+  border-left-width: 3px;
+  border-radius: 2px;
+  background: rgba(196, 92, 84, 0.08);
+  color: rgb(160, 62, 56);
+  font-size: 11px;
+}
+
+.filters {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  border-radius: 3px;
+  background: rgba(128, 128, 128, 0.05);
+}
+
+.filterRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.field > span {
+  color: rgb(167, 176, 183);
+  font-size: 10.5px;
+}
+
+.fieldWide {
+  flex: 1;
+}
+
+.select,
+.number {
+  height: 22px;
+  min-width: 96px;
+  padding: 0 4px;
+  font: inherit;
+  font-size: 11.5px;
+}
+
+.number {
+  width: 76px;
+  min-width: 0;
+  text-align: right;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.chip {
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 2px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  padding: 1px 7px;
+  cursor: pointer;
+}
+
+.chip:hover {
+  background: rgba(128, 128, 128, 0.14);
+}
+
+.chipOn {
+  border-color: rgb(112, 160, 214);
+  background: rgba(112, 160, 214, 0.22);
+}
+
+.filterFooter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.count {
+  flex: 1;
+  color: rgb(167, 176, 183);
+  font-size: 11px;
+}
+
+.count b {
+  color: inherit;
+}
+
+.tableWrap {
+  overflow: auto;
+  max-height: 460px;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: rgb(232, 237, 241);
+  text-align: left;
+  font-weight: 600;
+  color: rgb(140, 152, 162);
+  padding: 3px 6px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.3);
+  white-space: nowrap;
+}
+
+.table td {
+  padding: 2px 6px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.16);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row {
+  cursor: pointer;
+}
+
+.row:hover td {
+  background: rgba(90, 110, 128, 0.1);
+}
+
+.planetCell strong {
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.planetCell span {
+  margin-left: 6px;
+  color: rgb(167, 176, 183);
+  font-size: 10.5px;
+}
+
+.typeCell .tag {
+  margin-left: 4px;
+  padding: 0 3px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 2px;
+  font-size: 9.5px;
+  color: rgb(140, 152, 162);
+}
+
+.num {
+  text-align: right;
+}
+
+.cogcCell {
+  color: rgb(150, 170, 190);
+}
+
+.muted {
+  color: rgb(120, 128, 134);
+}
+
+.resCell {
+  color: rgb(167, 176, 183);
+}
+
+.res {
+  margin-right: 8px;
+}
+
+.res b {
+  color: inherit;
+  font-weight: 600;
+}
+
+.actions {
+  white-space: nowrap;
+}
+
+.action {
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: rgb(112, 160, 214);
+  font: inherit;
+  font-size: 10.5px;
+  padding: 0 4px;
+  cursor: pointer;
+}
+
+.row:hover .action {
+  border-color: currentColor;
+}
+
+.action:hover {
+  background: rgba(112, 160, 214, 0.16);
+}
+
+.empty {
+  padding: 14px 8px;
+  text-align: center;
+  color: rgb(167, 176, 183);
+}
+
+.moreRow {
+  display: flex;
+  justify-content: center;
+}
+</style>
