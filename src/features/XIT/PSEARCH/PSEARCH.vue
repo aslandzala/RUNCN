@@ -229,11 +229,24 @@ const filtered = computed<SearchPlanet[]>(() => {
 
 const visible = computed(() => filtered.value.slice(0, limit.value));
 
-const materialOptions = computed(() => {
-  const list = materialsStore.all.value ?? [];
-  return list
-    .map(m => ({ value: m.ticker, label: `${m.ticker} · ${getMaterialName(m) ?? m.ticker}` }))
-    .sort((a, b) => a.value.localeCompare(b.value));
+// 「含资源」列的是**星球上的自然资源**（采掘场能挖的那些），不是全部物料：
+// 从索引里把出现过的 ticker 聚合出来，中文名只是借物料表查显示。
+const resourceOptions = computed(() => {
+  const seen = new Set<string>();
+  for (const planet of cache.value?.planets ?? []) {
+    for (const res of planet.resources) {
+      if (res.maxDaily > 0) {
+        seen.add(res.ticker);
+      }
+    }
+  }
+  return [...seen]
+    .sort((a, b) => a.localeCompare(b))
+    .map(ticker => {
+      const material = materialsStore.getByTicker(ticker);
+      const name = material ? (getMaterialName(material) ?? '') : '';
+      return { value: ticker, label: name === '' ? ticker : `${ticker} · ${name}` };
+    });
 });
 
 function dataAge(): string {
@@ -288,7 +301,7 @@ function openCommand(command: string) {
 
 /** 主要资源：按满配日产取前三，气态星水的日产也算在内。 */
 function topResources(planet: SearchPlanet) {
-  return [...planet.resources]
+  return [...(planet.resources ?? [])]
     .filter(r => r.maxDaily > 0)
     .sort((a, b) => b.maxDaily - a.maxDaily)
     .slice(0, 3);
@@ -445,10 +458,10 @@ function topResources(planet: SearchPlanet) {
           </div>
         </div>
         <label :class="$style.field">
-          <span>含资源</span>
+          <span>含自然资源</span>
           <select v-model="resourceTicker" :class="$style.select">
             <option value="">不限</option>
-            <option v-for="option in materialOptions" :key="option.value" :value="option.value">
+            <option v-for="option in resourceOptions" :key="option.value" :value="option.value">
               {{ option.label }}
             </option>
           </select>
@@ -508,13 +521,13 @@ function topResources(planet: SearchPlanet) {
               <span v-if="planet.name !== planet.id">{{ planet.name }}</span>
             </td>
             <td :class="$style.typeCell">
-              {{ planet.surface ? '岩质' : '气态' }}
+              <span :class="$style.surface">{{ planet.surface ? '岩质' : '气态' }}</span>
               <span v-if="planet.hasCogc" :class="$style.tag">COGC</span>
               <span v-if="planet.hasLocalMarket" :class="$style.tag">LM</span>
             </td>
-            <td :class="$style.num">{{
-              planet.fertility >= 0 ? `${fixed02(planet.fertility * 100)}%` : '—'
-            }}</td>
+            <td :class="$style.num">
+              {{ planet.fertility >= 0 ? `${Math.round(planet.fertility * 100)}%` : '—' }}
+            </td>
             <td :class="$style.cogcCell">
               <template v-if="planet.cogcPrograms.length > 0">
                 {{ planet.cogcPrograms.map(programLabel).join(' · ') }}
@@ -523,9 +536,12 @@ function topResources(planet: SearchPlanet) {
             </td>
             <td :class="$style.num">{{ freePlots(planet) }} / {{ planet.plotsTotal }}</td>
             <td :class="$style.resCell">
-              <span v-for="res in topResources(planet)" :key="res.ticker" :class="$style.res">
-                {{ res.ticker }} <b>{{ fixed02(res.maxDaily) }}</b>
-              </span>
+              <template v-for="(res, index) in topResources(planet)" :key="res.ticker">
+                <span v-if="index > 0" :class="$style.resSep">·</span>
+                <span :class="$style.res"
+                  >{{ res.ticker }} <b>{{ fixed02(res.maxDaily) }}</b></span
+                >
+              </template>
             </td>
             <td :class="$style.actions" @click.stop>
               <button type="button" :class="$style.action" @click="openPlan(planet)">规划</button>
@@ -539,7 +555,9 @@ function topResources(planet: SearchPlanet) {
           <tr v-if="visible.length === 0">
             <td colspan="7" :class="$style.empty">
               {{
-                cache ? '没有符合条件的星球，放宽一些条件试试。' : '点「更新数据」读取行星索引。'
+                cache
+                  ? `没有符合条件的星球（索引里共 ${cache.planets.length.toLocaleString()} 颗），放宽条件试试。`
+                  : '点「更新数据」读取行星索引。'
               }}
             </td>
           </tr>
@@ -733,6 +751,10 @@ function topResources(planet: SearchPlanet) {
   font-size: 10.5px;
 }
 
+.typeCell .surface {
+  margin-right: 4px;
+}
+
 .typeCell .tag {
   margin-left: 4px;
   padding: 0 3px;
@@ -758,8 +780,9 @@ function topResources(planet: SearchPlanet) {
   color: rgb(167, 176, 183);
 }
 
-.res {
-  margin-right: 8px;
+.resSep {
+  margin: 0 4px;
+  color: rgb(120, 128, 134);
 }
 
 .res b {
@@ -778,7 +801,8 @@ function topResources(planet: SearchPlanet) {
   color: rgb(112, 160, 214);
   font: inherit;
   font-size: 10.5px;
-  padding: 0 4px;
+  padding: 0 5px;
+  margin-left: 2px;
   cursor: pointer;
 }
 

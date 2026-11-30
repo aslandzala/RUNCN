@@ -73,7 +73,9 @@ interface RawPlanet {
 }
 
 const ENDPOINT = 'https://api.prunplanner.org/data/planets/search-index/';
-const STORAGE_KEY = 'rp-psearch-index-v1';
+// v2：v1 的缓存里 COGC 项目没去重（同一项目 ACTIVE + PLANNED 两条），
+// 换 key 让旧缓存自然失效，重新拉一次。
+const STORAGE_KEY = 'rp-psearch-index-v2';
 const TTL_MS = 12 * 60 * 60 * 1000;
 
 interface CachedIndex {
@@ -93,9 +95,14 @@ function toSearchPlanet(raw: RawPlanet): SearchPlanet {
     temperature: raw.temperature_type,
     fertility: raw.fertility ?? -1,
     cogcStatus: raw.cogc_program_status ?? null,
-    cogcPrograms: (raw.cogc_programs ?? [])
-      .map(p => p.program_type)
-      .filter((p): p is string => typeof p === 'string' && p !== ''),
+    // 同一项目会同时有 ACTIVE 与 PLANNED 两条记录，去重后界面才不会出现「农业 · 农业」。
+    cogcPrograms: [
+      ...new Set(
+        (raw.cogc_programs ?? [])
+          .map(p => p.program_type)
+          .filter((p): p is string => typeof p === 'string' && p !== ''),
+      ),
+    ],
     hasLocalMarket: raw.has_localmarket,
     hasCogc: raw.has_chamberofcommerce,
     hasWarehouse: raw.has_warehouse,
@@ -126,6 +133,12 @@ export function readCache(): CachedIndex | undefined {
     // 结构变了（版本号不在 key 里时靠字段判定）就当没缓存，避免用到半截数据。
     if (!Array.isArray(parsed.planets) || typeof parsed.savedAt !== 'number') {
       return undefined;
+    }
+    // 兜底去重：缓存可能来自更早的版本，列表里出现「农业 · 农业」很难看。
+    for (const planet of parsed.planets) {
+      if (planet.cogcPrograms.length > 1) {
+        planet.cogcPrograms = [...new Set(planet.cogcPrograms)];
+      }
     }
     memory = parsed;
     return parsed;
