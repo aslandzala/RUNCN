@@ -9,6 +9,7 @@ import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { getMaterialName } from '@src/infrastructure/prun-ui/i18n';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { fixed0, fixed2 } from '@src/utils/format';
+import { vFloatingTip } from '@src/utils/floating-tooltip';
 import PrunButton from '@src/components/PrunButton.vue';
 import ProjectResupply from './ProjectResupply.vue';
 import { userData } from '@src/store/user-data';
@@ -372,9 +373,8 @@ function isBest(component: { bestExchange?: string }, code: string) {
         placeholder="搜索配件 ticker 或名称" />
       <PrunButton primary @click="refreshPrices">更新价格</PrunButton>
       <label
-        :class="$style.control"
-        data-tooltip="整单统一从指定交易所采购；不勾选则按各配件最优价分市场购买"
-        data-tooltip-position="bottom">
+        v-floating-tip.bottom="'整单统一从指定交易所采购；不勾选则按各配件最优价分市场购买'"
+        :class="$style.control">
         <input
           id="bpc-single-market"
           v-model="singleMarketMode"
@@ -395,10 +395,9 @@ function isBest(component: { bestExchange?: string }, code: string) {
         >生成 ACT</PrunButton
       >
       <PrunButton
+        v-floating-tip.bottom="'把当前已选配件清单发送到 CONTGEN 用于起草合同'"
         primary
         :disabled="!canSendToContgen"
-        data-tooltip="把当前已选配件清单发送到 CONTGEN 用于起草合同"
-        data-tooltip-position="bottom"
         @click="sendToContgen"
         >导入到 CONTGEN</PrunButton
       >
@@ -535,9 +534,11 @@ function isBest(component: { bestExchange?: string }, code: string) {
               </td>
               <td :class="$style.materialCell">
                 <MaterialIcon :ticker="c.ticker" size="inline-table" />
-                <span :class="$style.materialName" :title="`${c.ticker} · ${localized(c)}`">{{
-                  localized(c)
-                }}</span>
+                <span
+                  v-floating-tip="`${c.ticker} · ${localized(c)}`"
+                  :class="$style.materialName"
+                  >{{ localized(c) }}</span
+                >
               </td>
               <td :class="$style.numCell">{{ fixed0(c.amount) }}</td>
               <td :class="[$style.priceCell, isBest(c, 'AI1') ? $style.best : '']">
@@ -582,16 +583,14 @@ function isBest(component: { bestExchange?: string }, code: string) {
                   </PrunLink>
                   <span
                     v-if="c.bestAmount !== undefined && c.bestAmount > 0"
+                    v-floating-tip="'该价位挂单量'"
                     :class="$style.sourceQty"
-                    data-tooltip="该价位挂单量"
-                    data-tooltip-position="top"
                     >×{{ fixed0(c.bestAmount) }}</span
                   >
                   <span
                     v-if="c.bestLive"
-                    :class="$style.liveDot"
-                    data-tooltip="实时订单簿"
-                    data-tooltip-position="top"></span>
+                    v-floating-tip="'实时订单簿'"
+                    :class="$style.liveDot"></span>
                 </template>
                 <span v-else :class="$style.muted">--</span>
               </td>
@@ -705,19 +704,6 @@ function isBest(component: { bestExchange?: string }, code: string) {
   font-weight: 700;
 }
 
-/* 控件栏在最顶部，游戏原生 tooltip 的 z-index 只有 50，往上弹会被标题栏 /
-   汇总栏盖住（与 XIT CBUY 同样的修复）。统一下压为向下弹并抬高浮层层级。 */
-.controls [data-tooltip]::before,
-.controls [data-tooltip]::after {
-  z-index: 200 !important;
-}
-
-.controls [data-tooltip]::before {
-  white-space: normal;
-  max-width: 260px;
-  line-height: 1.35;
-}
-
 .tableWrap {
   min-width: 0;
   overflow-x: auto;
@@ -776,7 +762,9 @@ function isBest(component: { bestExchange?: string }, code: string) {
 }
 
 .materialCol {
-  text-align: center;
+  /* 表头与单元格同向左对齐（.materialCell 是左对齐 flex），
+     与 XIT CBUY 的 BuyTable 保持一致。 */
+  text-align: left;
   min-width: 60px;
 }
 

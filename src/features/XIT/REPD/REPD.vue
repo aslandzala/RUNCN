@@ -242,7 +242,9 @@ watch(
     // 价格 / 生产数据未就绪时 entries.ts 会把 dueIn 记成 Infinity，默认勾选变空集，
     // 于是玩家手动「全部取消」留下的 `[]` 会被当成冗余删掉，数据就绪后又自动勾回来。
     // persistSelection() 只记手动改动，所以这里存的每一条都是明确的意图。
-    if (stored === undefined) {
+    // 旧版 REPP 也用过 settings.repairPlan 这个键，读回来的不一定是数组：
+    // 不是数组就当没记录，别在 .filter 上炸掉整个看板。
+    if (!Array.isArray(stored)) {
       selectedTypes.value = defaultSelectedTypes(base);
       return;
     }
@@ -272,7 +274,9 @@ watch(
   () => (selected.value?.siteId === undefined ? undefined : savedSelections[selected.value.siteId]),
   stored => {
     const base = selected.value;
-    if (!base || stored === undefined) {
+    // 旧版 REPP 也用过 settings.repairPlan，值可能是对象而不是数组。这里同样要
+    // 兜底：切到那台基地时监听源变成非数组，直接 .filter 会抛 TypeError。
+    if (!base || !Array.isArray(stored)) {
       return;
     }
     const known = new Set(base.types.map(type => type.ticker));
@@ -327,6 +331,13 @@ const selectedAccentStyle = { boxShadow: 'inset 3px 0 0 #5aa9e6' };
 // 这一行是「飞船抵达」的唯一入口（原左栏设置项已删）：点哪档就写回设置，
 // 看板顶部的到期费用、购物清单、缺料表都按同一档重算。
 const offsetOptions = [0, 1, 2, 3, 5, 7];
+
+// 偏移说明的完整正文。Tooltip 的浮层是「首次显示时才创建」的 body 节点，
+// 直接给 aria-describedby 指向浮层 id，在未悬停前指向的是空节点；
+// 这里另放一个常驻的视觉隐藏文本，读屏聚焦时能把整段读完。
+const OFFSET_TIP_TEXT =
+  '账单按飞船哪天抵达计算：今天直接取游戏给的维修材料，+1 天起按建筑老化公式估算。点哪档，看板费用与下方清单都按这档重算。';
+const OFFSET_TIP_ID = `rp-repd-offset-tip-${Math.random().toString(36).slice(2, 8)}`;
 // 直接读写持久化设置，而不是各磁贴各存一份 ref：同一账户同时开两个 XIT REPD 时，
 // 在 A 里改偏移，B 的明细与比价报价也要跟着变——否则 B 会用新的 arrivalDays 算基准、
 // 却拿旧偏移算材料清单，预算自相矛盾。
@@ -641,7 +652,11 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                     position="top"
                     no-icon
                     :tooltip="allTypesSelected ? '清空选择' : '全选本基地类型'">
-                    <input type="checkbox" :checked="allTypesSelected" @change="toggleAllTypes" />
+                    <input
+                      type="checkbox"
+                      :checked="allTypesSelected"
+                      :aria-label="allTypesSelected ? '清空本基地类型选择' : '全选本基地类型'"
+                      @change="toggleAllTypes" />
                   </Tooltip>
                 </th>
                 <th>类型</th>
@@ -724,11 +739,20 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
           <div :class="$style.offsetRow">
             <span :class="$style.offsetLabel">偏移</span>
             <!-- 气泡挂在「偏移」二字上时没人知道这里能悬停，单独给个感叹号图标做触发点。 -->
+            <!-- 触发点是个装饰性的感叹号（aria-hidden），所以 Tooltip 根元素要自带
+                 可访问名称，否则键盘聚焦到这里时读屏只会说「可聚焦元素」。 -->
+            <!-- Tooltip 的根是个可聚焦 span，隐式角色是 generic，generic 不允许用
+                 aria-label 命名。这里显式给 role="img"，让 aria-label 能生效；
+                 气泡正文仍由悬停 / 聚焦时的浮层提供。 -->
             <Tooltip
-              tooltip="账单按飞船哪天抵达计算：今天直接取游戏给的维修材料，+1 天起按建筑老化公式估算。点哪档，看板费用与下方清单都按这档重算。"
+              :tooltip="OFFSET_TIP_TEXT"
               position="top"
               :max-width="300"
+              role="img"
+              aria-label="偏移说明：账单按飞船抵达日计算"
+              :aria-describedby="OFFSET_TIP_ID"
               :class="$style.offsetLabelTip">
+              <span :id="OFFSET_TIP_ID" :class="$style.srOnly">{{ OFFSET_TIP_TEXT }}</span>
               <span :class="$style.offsetHintIcon" aria-hidden="true">!</span>
             </Tooltip>
             <button
@@ -1095,6 +1119,19 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
 }
 
 /* 提示图标：圈起来的感叹号，和「维修设置」那几行的 ⓘ 同一尺寸口径。 */
+/* 只给读屏用的文本：不占布局、不进可视区。 */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
 .offsetHintIcon {
   display: inline-flex;
   align-items: center;
