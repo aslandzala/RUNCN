@@ -89,6 +89,12 @@ const statCards = computed(() => [
   { key: 'later' as FilterKey, label: '正常', count: counts.value.later, tone: $style.green },
 ]);
 
+// 选中卡片的配色：边框 + 铺底都用内阴影，颜色写 inline（样式表里的会被主题降饱和）。
+const statActiveStyle = {
+  boxShadow: 'inset 0 0 0 1px #5aa9e6, inset 0 0 0 9999px rgba(90, 169, 230, 0.2)',
+  webkitTextFillColor: 'var(--rp-skin-ink, inherit)',
+} as const;
+
 function toggleFilter(key: FilterKey) {
   filter.value = filter.value === key ? 'all' : key;
 }
@@ -124,23 +130,22 @@ const STATUS_COLORS: Record<RepairBoardStatus, string> = {
 // 背景色不能直接写 background-color：主题引擎会按角色降饱和，浅色主题下橙色会被
 // 洗成灰白（实测 0.22 橙 → 0.15 灰）。改用内阴影铺满单元格，它不参与降饱和。
 const ALT_FILL = 'rgba(240, 173, 78, 0.18)';
-const ALT_TEXT_COLOR = '#a86b00';
 const altRowStyle = { '--rp-alt-fill': ALT_FILL };
 
 function statusStyle(status: RepairBoardStatus, alt = false) {
   if (alt) {
-    // 底色由 tr 上的 --rp-alt-fill + td 的内阴影规则提供，这里只管文字。
-    return { color: ALT_TEXT_COLOR, fontWeight: 'bold' };
+    // 整行已经用暖黄标出来了，天数保持正常字体——不再加粗、不换颜色。
+    return undefined;
   }
   return status === 'overdue'
     ? { backgroundColor: STATUS_COLORS.overdue, color: '#d9534f', fontWeight: 'bold' }
     : { backgroundColor: STATUS_COLORS[status] };
 }
 
-/** 剩余天数文本：错过最优的按次优天数显示，并标注「次优」。 */
+/** 剩余天数文本：错过最优的按次优天数显示，前缀标注「（次优）」。 */
 function remainingLabel(dueIn: number, altDueIn?: number) {
   if (altDueIn !== undefined) {
-    return `${Math.floor(altDueIn)}（次优）`;
+    return `（次优）${Math.floor(altDueIn)}`;
   }
   return String(Math.floor(dueIn));
 }
@@ -583,6 +588,7 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
           :key="card.key"
           type="button"
           :class="[$style.statCard, filter === card.key && $style.statCardActive]"
+          :style="filter === card.key ? statActiveStyle : undefined"
           @click="toggleFilter(card.key)">
           <span :class="$style.statLabel">{{ card.label }}</span>
           <span :class="[$style.statValue, card.count > 0 && card.tone]">{{ card.count }}</span>
@@ -992,9 +998,11 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
   background-color: rgba(255, 255, 255, 0.06);
 }
 
+/* 选中态：主题引擎会把**样式表里**的带色背景 / 边框 / 阴影颜色降饱和
+   （实测浅色主题下 #5aa9e6 被改成 rgb(169,190,205)），所以真正的配色走下面
+   statActiveStyle 的内联样式——内联颜色不会被改写。这里只留字重。 */
 .statCardActive {
-  border-color: #5aa9e6;
-  background-color: rgba(90, 169, 230, 0.12);
+  font-weight: 600;
 }
 
 .statBox {
