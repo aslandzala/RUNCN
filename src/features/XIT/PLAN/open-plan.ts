@@ -28,11 +28,18 @@ export function openBasePlan(plan: UserData.BasePlan) {
   showBuffer('XIT BPLAN');
 }
 
-/** 清空工作区，开一张空白方案；带星球时由 BPLAN 自己预填。 */
-export function openBlankPlan(planet?: string) {
+/**
+ * 清空工作区，开一张空白方案；带星球时由 BPLAN 自己预填。
+ * `cogcIndustry` 是星球当前 COGC 行业（如 AGRICULTURE），传了就作为下拉的默认值。
+ */
+export function openBlankPlan(planet?: string, cogcIndustry?: string) {
   const ws = getTileState('bplan-workspace') as Record<string, unknown>;
   for (const key of Object.keys(ws)) {
     delete ws[key];
+  }
+  const industry = cogcIndustry?.trim();
+  if (industry !== undefined && industry !== '') {
+    ws.cogcIndustry = industry;
   }
   showBuffer(planet ? `XIT BPLAN ${planet}` : 'XIT BPLAN');
 }
@@ -73,7 +80,7 @@ export function hasBase(planet: string): boolean {
  * 星球搜索列表的点击入口：已有基地 → 原生 BS；有保存方案 → 打开该方案；
  * 都没有 → 带星球编码开一张空白规划。
  */
-export async function openPlanet(planet: string) {
+export async function openPlanet(planet: string, cogcIndustry?: string) {
   const target = planet.trim();
   if (!target) {
     return;
@@ -88,7 +95,7 @@ export async function openPlanet(planet: string) {
     openBasePlan(plan);
     return;
   }
-  openBlankPlan(target);
+  openBlankPlan(target, cogcIndustry);
 }
 
 /**

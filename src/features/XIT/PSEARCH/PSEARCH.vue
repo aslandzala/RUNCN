@@ -12,7 +12,13 @@ import TextInput from '@src/components/forms/TextInput.vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { getMaterialName } from '@src/infrastructure/prun-ui/i18n';
-import { ensureSitesLoaded, hasBase, openPlanet } from '@src/features/XIT/PLAN/open-plan';
+import {
+  ensureSitesLoaded,
+  hasBase,
+  latestPlanFor,
+  openPlanet,
+} from '@src/features/XIT/PLAN/open-plan';
+import { getTileState } from '@src/store/user-data-tiles';
 import {
   COGC_PROGRAM_CODES,
   type PlanetDetail,
@@ -658,15 +664,32 @@ function openCogc(planet: SearchPlanet) {
   showBuffer(`COGC ${planet.id}`);
 }
 
+/** 星球 COGC 项目 → BPLAN 的行业值（ADVERTISING_AGRICULTURE → AGRICULTURE）。 */
+function cogcIndustryFor(planet: SearchPlanet): string | undefined {
+  const program = planet.cogcPrograms.find(code => code.startsWith('ADVERTISING_'));
+  return program?.slice('ADVERTISING_'.length);
+}
+
 // 星球行其余位置：已有基地开原生 BS，有 XIT JH 方案直接开方案，否则开空白规划。
+// 空白规划会把该星球的 COGC 行业带进去做默认值，省掉进页面再选一次。
 function onPlanetClick(planet: SearchPlanet) {
-  void openPlanet(planet.id);
+  void openPlanet(planet.id, cogcIndustryFor(planet));
 }
 
 // 其余三个按自己的数据源工作，只是省掉用户手敲命令。
 
 function openCommand(command: string) {
   showBuffer(`XIT ${command}`);
+}
+
+// 「建材」按钮：该星球存过方案就把方案 id 传给 BMAT 预选，省掉进去再挑一次。
+function openBmat(planet: SearchPlanet) {
+  const plan = latestPlanFor(planet.id);
+  if (plan !== undefined) {
+    const ws = getTileState<{ planId?: string }>('bmat-plan-id');
+    ws.planId = plan.id;
+  }
+  showBuffer('XIT BMAT');
 }
 
 /** 五个劳动力类型的失业人数：没读到该星球时返回 undefined。 */
@@ -990,9 +1013,7 @@ function topResources(planet: SearchPlanet) {
                 <button type="button" :class="$style.action" @click="onPlanetClick(planet)">
                   {{ hasBase(planet.id) ? '基地' : '规划' }}
                 </button>
-                <button type="button" :class="$style.action" @click="openCommand('BMAT')"
-                  >建材</button
-                >
+                <button type="button" :class="$style.action" @click="openBmat(planet)">建材</button>
                 <button type="button" :class="$style.action" @click="openCommand('IND')"
                   >产业</button
                 >
