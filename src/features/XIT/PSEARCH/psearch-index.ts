@@ -20,6 +20,8 @@ export interface PlanetResource {
 export interface SearchPlanet {
   id: string;
   name: string;
+  /** 所属星系 id（FIO 的 SystemId），用来算到各交易所的跳数 */
+  systemId: string;
   /** true = 岩质（可建基地）；false = 气态 */
   surface: boolean;
   gravity: PlanetTrait;
@@ -54,6 +56,7 @@ interface RawResource {
 interface RawPlanet {
   planet_natural_id: string;
   planet_name: string;
+  system_id?: string;
   surface: boolean;
   gravity_type: PlanetTrait;
   pressure_type: PlanetTrait;
@@ -73,9 +76,8 @@ interface RawPlanet {
 }
 
 const ENDPOINT = 'https://api.prunplanner.org/data/planets/search-index/';
-// v2：v1 的缓存里 COGC 项目没去重（同一项目 ACTIVE + PLANNED 两条），
-// 换 key 让旧缓存自然失效，重新拉一次。
-const STORAGE_KEY = 'rp-psearch-index-v2';
+// v3：加了 systemId（跳跃筛选要用），旧缓存没有这个字段，换 key 让它重新拉一次。
+const STORAGE_KEY = 'rp-psearch-index-v3';
 const TTL_MS = 12 * 60 * 60 * 1000;
 
 interface CachedIndex {
@@ -89,6 +91,7 @@ function toSearchPlanet(raw: RawPlanet): SearchPlanet {
   return {
     id: raw.planet_natural_id,
     name: raw.planet_name || raw.planet_natural_id,
+    systemId: raw.system_id ?? '',
     surface: raw.surface,
     gravity: raw.gravity_type,
     pressure: raw.pressure_type,

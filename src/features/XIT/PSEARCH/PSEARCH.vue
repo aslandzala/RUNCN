@@ -29,6 +29,14 @@ import {
   refreshPopr,
   type Workforce,
 } from './psearch-index';
+import {
+  CX_SYSTEMS,
+  ensureJumps,
+  jumpsError,
+  jumpsFor,
+  jumpsReady,
+  type ExchangeCode,
+} from './psearch-jumps';
 
 const cache = ref(readCache());
 const loading = ref(false);
@@ -49,6 +57,15 @@ const needWarehouse = ref(false);
 const needAdm = ref(false);
 const needShipyard = ref(false);
 const resourceTicker = ref('');
+// 到交易所的跳数上限（输入框用字符串，空 = 不限）；目标默认「最近的那个交易所」。
+const jumpLimitText = ref('');
+const jumpLimit = computed<number | undefined>(() => {
+  const raw = jumpLimitText.value.trim();
+  const n = Number(raw);
+  return raw !== '' && Number.isFinite(n) && n >= 0 ? Math.round(n) : undefined;
+});
+const jumpTarget = ref<'nearest' | ExchangeCode>('nearest');
+const JUMP_TARGETS = Object.keys(CX_SYSTEMS) as ExchangeCode[];
 
 // ── 失业人口（人口报告）──
 // 索引里没有人口字段，单独走 `POST /data/planets/popr/`（一次最多 200 颗），
@@ -95,7 +112,7 @@ const detailRequested = new Set<string>();
 const hasPopr = computed(() => Object.keys(popr.value).length > 0);
 const wfActive = computed(() => WF_KEYS.some(key => wfFilter.value[key] !== undefined));
 
-const sortKey = ref<'fertility' | 'plots'>('fertility');
+const sortKey = ref<'fertility' | 'plots' | 'jumps'>('fertility');
 const limit = ref(120);
 
 const TRAIT_LABELS: Record<PlanetTrait, string> = { LOW: '低', NORMAL: '中', HIGH: '高' };
@@ -156,6 +173,8 @@ function resetFilters() {
   needAdm.value = false;
   needShipyard.value = false;
   resourceTicker.value = '';
+  jumpLimitText.value = '';
+  jumpTarget.value = 'nearest';
   wfFilter.value = {};
   sortKey.value = 'fertility';
   limit.value = 120;
@@ -179,8 +198,10 @@ interface StoredFilters {
   needAdm: boolean;
   needShipyard: boolean;
   resourceTicker: string;
+  jumpLimitText: string;
+  jumpTarget: 'nearest' | ExchangeCode;
   workforce: Partial<Record<WorkforceKey, number>>;
-  sortKey: 'fertility' | 'plots';
+  sortKey: 'fertility' | 'plots' | 'jumps';
   limit: number;
 }
 
@@ -253,8 +274,14 @@ function restoreFilters() {
   needAdm.value = saved.needAdm === true;
   needShipyard.value = saved.needShipyard === true;
   resourceTicker.value = typeof saved.resourceTicker === 'string' ? saved.resourceTicker : '';
+  jumpLimitText.value = typeof saved.jumpLimitText === 'string' ? saved.jumpLimitText : '';
+  const target = saved.jumpTarget;
+  jumpTarget.value =
+    target === 'nearest' || (typeof target === 'string' && target in CX_SYSTEMS)
+      ? (target as 'nearest' | ExchangeCode)
+      : 'nearest';
   wfFilter.value = asWorkforce(saved.workforce);
-  if (saved.sortKey === 'fertility' || saved.sortKey === 'plots') {
+  if (saved.sortKey === 'fertility' || saved.sortKey === 'plots' || saved.sortKey === 'jumps') {
     sortKey.value = saved.sortKey;
   }
   const limitValue = asNumber(saved.limit);
@@ -279,6 +306,8 @@ function saveFilters() {
     needAdm: needAdm.value,
     needShipyard: needShipyard.value,
     resourceTicker: resourceTicker.value,
+    jumpLimitText: jumpLimitText.value,
+    jumpTarget: jumpTarget.value,
     workforce: wfFilter.value,
     sortKey: sortKey.value,
     limit: limit.value,
@@ -306,6 +335,8 @@ watch(
     needAdm,
     needShipyard,
     resourceTicker,
+    jumpLimitText,
+    jumpTarget,
     wfFilter,
     sortKey,
     limit,
@@ -351,6 +382,9 @@ const activeFilterCount = computed(() => {
   if (resourceTicker.value !== '') {
     n++;
   }
+  if (jumpLimit.value !== undefined) {
+    n++;
+  }
   if (wfActive.value) {
     n++;
   }
@@ -371,6 +405,31 @@ function fertilityPercent(planet: SearchPlanet): number | undefined {
 function fertilityText(planet: SearchPlanet): string {
   const percent = fertilityPercent(planet);
   return percent === undefined ? '—' : `${Math.round(percent)}%`;
+}
+
+/**
+ * 该星球到当前目标交易所的跃迁距离；目标是「最近交易所」时取最近的那一个。
+ * 星图未就绪时返回 undefined（表格显示「—」，排序排到最后）。
+ */
+function jumpOf(planet: SearchPlanet): { code: ExchangeCode; value: number } | undefined {
+  const jumps = jumpsFor(planet.systemId);
+  if (jumps === undefined) {
+    return undefined;
+  }
+  if (jumpTarget.value !== 'nearest') {
+    return { code: jumpTarget.value, value: jumps[jumpTarget.value] };
+  }
+  let best = JUMP_TARGETS[0];
+  for (const code of JUMP_TARGETS) {
+    if (jumps[code] < jumps[best]) {
+      best = code;
+    }
+  }
+  return { code: best, value: jumps[best] };
+}
+
+function jumpValue(planet: SearchPlanet): number | undefined {
+  return jumpOf(planet)?.value;
 }
 
 /** 物料中文名，给小卡片做 title。 */
@@ -447,6 +506,20 @@ const matched = computed<SearchPlanet[]>(() => {
     if (ticker !== '' && dailyOf(p, ticker) <= 0) {
       return false;
     }
+    // 跳跃筛选：星图还没就绪时先不拦，避免刚打开就把结果清空。
+    if (jumpLimit.value !== undefined && jumpsReady.value) {
+      const jumps = jumpsFor(p.systemId);
+      if (jumps === undefined) {
+        return false;
+      }
+      const value =
+        jumpTarget.value === 'nearest'
+          ? Math.min(jumps.AI1, jumps.CI1, jumps.IC1, jumps.NC1)
+          : jumps[jumpTarget.value];
+      if (value > jumpLimit.value) {
+        return false;
+      }
+    }
     if (word !== '') {
       const hay = `${p.id} ${p.name}`.toLowerCase();
       if (!hay.includes(word)) {
@@ -458,6 +531,10 @@ const matched = computed<SearchPlanet[]>(() => {
   rows.sort((a, b) => {
     if (sortKey.value === 'plots') {
       return freePlots(b) - freePlots(a);
+    }
+    if (sortKey.value === 'jumps') {
+      // 升序：离目标交易所越近越靠前；星图未就绪的排最后。
+      return (jumpValue(a) ?? 999) - (jumpValue(b) ?? 999);
     }
     return b.fertility - a.fertility;
   });
@@ -637,6 +714,8 @@ onMounted(() => {
   restoreFilters();
   // 基地归属需要站点列表；提前静默拉取，点星球时不用等。
   void ensureSitesLoaded();
+  // 星图是固定数据，第一次打开时拉一次（算好跳数后筛选才会生效）。
+  void ensureJumps();
   const cached = cache.value;
   if (cached === undefined || !isFresh(cached)) {
     void reload(false);
@@ -760,6 +839,7 @@ function topResources(planet: SearchPlanet) {
           <select v-model="sortKey" :class="$style.select">
             <option value="fertility">肥沃度</option>
             <option value="plots">空闲地块</option>
+            <option value="jumps">跃迁距离</option>
           </select>
         </div>
       </div>
@@ -902,6 +982,41 @@ function topResources(planet: SearchPlanet) {
         </div>
       </div>
 
+      <div :class="$style.filterRow">
+        <div :class="[$style.field, $style.fieldWide]">
+          <span>到交易所跳跃 ≤</span>
+          <div :class="$style.chips">
+            <button
+              type="button"
+              :class="[$style.chip, $style.chipAny, jumpTarget === 'nearest' && $style.chipOn]"
+              @click="jumpTarget = 'nearest'">
+              最近交易所
+            </button>
+            <button
+              v-for="code in JUMP_TARGETS"
+              :key="`jump-${code}`"
+              type="button"
+              :class="[$style.chip, jumpTarget === code && $style.chipOn]"
+              @click="jumpTarget = code">
+              {{ code }}
+            </button>
+            <input
+              :value="jumpLimitText"
+              :class="$style.wfInput"
+              type="number"
+              min="0"
+              max="60"
+              placeholder="不限"
+              data-tooltip="留空表示不限；填 3 就是只保留距离该目标 3 跳以内的星球"
+              data-tooltip-position="top"
+              @input="jumpLimitText = ($event.target as HTMLInputElement).value" />
+            <span :class="$style.jumpUnit">跳</span>
+            <span v-if="jumpsError" :class="$style.jumpWarn">星图加载失败，跳跃条件暂不生效</span>
+            <span v-else-if="!jumpsReady" :class="$style.jumpWarn">星图加载中…</span>
+          </div>
+        </div>
+      </div>
+
       <div :class="$style.filterFooter">
         <span :class="$style.count">
           命中 <b>{{ filtered.length.toLocaleString() }}</b> 颗
@@ -930,6 +1045,9 @@ function topResources(planet: SearchPlanet) {
             <th :class="[$style.cogcCol, $style.center]">COGC</th>
             <th :class="[$style.center, $style.wfCol]">失业人数</th>
             <th :class="[$style.plotsCol, $style.center]">空地</th>
+            <th :class="[$style.center, $style.jumpCol]">{{
+              jumpTarget === 'nearest' ? '跃迁·最近' : `跃迁·${jumpTarget}`
+            }}</th>
             <th :class="[$style.center, $style.resCol]">
               资源开采效率<span v-if="detailsLoading" :class="$style.loadingHint">…</span>
             </th>
@@ -986,6 +1104,13 @@ function topResources(planet: SearchPlanet) {
             <td :class="[$style.num, $style.plotsCol, $style.plotsCell]" @click.stop>
               {{ freePlots(planet) }}
             </td>
+            <td :class="[$style.center, $style.jumpCol]" @click.stop>
+              <template v-if="jumpOf(planet)">
+                <span :class="$style.jumpCode">{{ jumpOf(planet)!.code }}</span>
+                <b :class="$style.jumpValue">{{ jumpOf(planet)!.value }}</b>
+              </template>
+              <span v-else :class="$style.muted">—</span>
+            </td>
             <td :class="$style.resCell" @click.stop>
               <div :class="$style.resGrid">
                 <span v-for="res in topResources(planet)" :key="res.ticker" :class="$style.resSlot">
@@ -1013,7 +1138,7 @@ function topResources(planet: SearchPlanet) {
             </td>
           </tr>
           <tr v-if="visible.length === 0">
-            <td colspan="8" :class="$style.empty">
+            <td colspan="9" :class="$style.empty">
               {{
                 cache
                   ? `没有符合条件的星球（索引里共 ${cache.planets.length.toLocaleString()} 颗），放宽条件试试。`
@@ -1175,6 +1300,32 @@ function topResources(planet: SearchPlanet) {
   font-size: 10.5px;
 }
 
+.table .jumpCol {
+  width: 6%;
+}
+
+.jumpCode {
+  color: rgb(148, 158, 166);
+  font-size: 10px;
+  margin-right: 2px;
+}
+
+.jumpValue {
+  color: rgb(226, 230, 233);
+  font-variant-numeric: tabular-nums;
+}
+
+.jumpUnit {
+  color: rgb(148, 158, 166);
+  font-size: 11px;
+}
+
+.jumpWarn {
+  color: rgb(229, 115, 115);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .wfInput {
   width: 46px;
   height: 20px;
@@ -1293,7 +1444,7 @@ function topResources(planet: SearchPlanet) {
 
 /* 星球列两行：上编码、下名称；这一列吸收窗口多出来的宽度，避免表尾出现空白列。 */
 .table .planetCol {
-  width: 12%;
+  width: 11%;
   min-width: 96px;
 }
 
@@ -1358,12 +1509,12 @@ function topResources(planet: SearchPlanet) {
 
 /* 失业列占 18%，五组网格平分后每组比原来略宽，数字不再贴边。 */
 .table .wfCol {
-  width: 22%;
+  width: 20%;
 }
 
 /* 资源列 15%：940px 窗口下约 141px，和原来的 140px 基本一致。 */
 .table .resCol {
-  width: 16%;
+  width: 15%;
 }
 
 /* COGC 列两行：上行项目名，下行行星项目标签（COGC / LM / WAR / ADM / SHY）。 */
@@ -1414,7 +1565,7 @@ function topResources(planet: SearchPlanet) {
 /* 保留完整项目名（农业 / 化工 / 土木…），靠窄列 + 自动换行压缩宽度。
    中间的点不加空格；列固定 48px（内容区≈36px，够放两/三个汉字），多项在单元格内折行。 */
 .table .cogcCol {
-  width: 18%;
+  width: 17%;
   min-width: 120px;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -1467,7 +1618,7 @@ function topResources(planet: SearchPlanet) {
 
 /* 操作列固定 96px，不再吸收剩余宽度（否则右侧会多出一块空白）。 */
 .table .actCol {
-  width: 16%;
+  width: 15%;
   min-width: 96px;
 }
 
