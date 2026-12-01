@@ -120,14 +120,17 @@ const STATUS_COLORS: Record<RepairBoardStatus, string> = {
   unknown: 'rgba(0, 0, 0, 0)',
 };
 
-// 错过最优、但还有次优时点时的配色：整行 + 天数格都用这一套暖黄。
-const ALT_COLOR = 'rgba(240, 173, 78, 0.22)';
+// 错过最优、但还有次优时点时的配色：整行暖黄。
+// 背景色不能直接写 background-color：主题引擎会按角色降饱和，浅色主题下橙色会被
+// 洗成灰白（实测 0.22 橙 → 0.15 灰）。改用内阴影铺满单元格，它不参与降饱和。
+const ALT_FILL = 'rgba(240, 173, 78, 0.18)';
 const ALT_TEXT_COLOR = '#a86b00';
-const altRowStyle = { backgroundColor: ALT_COLOR };
+const altRowStyle = { '--rp-alt-fill': ALT_FILL };
 
 function statusStyle(status: RepairBoardStatus, alt = false) {
   if (alt) {
-    return { backgroundColor: ALT_COLOR, color: ALT_TEXT_COLOR, fontWeight: 'bold' };
+    // 底色由 tr 上的 --rp-alt-fill + td 的内阴影规则提供，这里只管文字。
+    return { color: ALT_TEXT_COLOR, fontWeight: 'bold' };
   }
   return status === 'overdue'
     ? { backgroundColor: STATUS_COLORS.overdue, color: '#d9534f', fontWeight: 'bold' }
@@ -1212,6 +1215,12 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
   padding: 0 4px;
   line-height: 1.35;
   white-space: nowrap;
+}
+
+/* 「次优」行的整行底色：内阴影铺满每个单元格，--rp-alt-fill 只在那一行设置。
+   用阴影而不是 background-color，是因为主题引擎会把带色背景降饱和洗淡。 */
+.compact :global(td) {
+  box-shadow: inset 0 0 0 9999px var(--rp-alt-fill, transparent);
 }
 
 .numeric {
