@@ -203,6 +203,118 @@ export function freePlots(planet: SearchPlanet): number {
 }
 
 /**
+ * 星球详情：资源丰度 + 行星项目（LM / COGC / WAR / ADM / SHY）。
+ * 搜索索引里的设施标记会缺项（实测 LS-014b 索引没有 WAR/ADM），丰度也完全没有，
+ * 所以统一从 `POST /data/planets/multiple/` 取；一次最多 200 颗，按当前结果页懒加载。
+ */
+export interface PlanetFacilities {
+  hasLocalMarket: boolean;
+  hasCogc: boolean;
+  hasWarehouse: boolean;
+  hasAdm: boolean;
+  hasShipyard: boolean;
+}
+
+export interface PlanetDetail {
+  /** ticker → factor（0~1） */
+  factors: Record<string, number>;
+  facilities: PlanetFacilities;
+}
+
+export interface DetailCache {
+  savedAt: number;
+  byPlanet: Record<string, PlanetDetail>;
+}
+
+const DETAIL_KEY = 'rp-psearch-detail-v1';
+const DETAIL_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const DETAIL_BATCH = 200;
+
+interface RawPlanetDetail {
+  planet_natural_id: string;
+  has_localmarket: boolean;
+  has_chamberofcommerce: boolean;
+  has_warehouse: boolean;
+  has_administrationcenter: boolean;
+  has_shipyard: boolean;
+  resources: { material_ticker: string; factor: number }[] | null;
+}
+
+function readDetailStorage(): DetailCache | undefined {
+  try {
+    const text = window.localStorage.getItem(DETAIL_KEY);
+    if (text === null) {
+      return undefined;
+    }
+    const parsed = JSON.parse(text) as DetailCache;
+    if (typeof parsed.savedAt !== 'number' || typeof parsed.byPlanet !== 'object') {
+      return undefined;
+    }
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 缓存里的星球详情；过期或损坏时返回 undefined。 */
+export function readDetails(): DetailCache | undefined {
+  const cache = readDetailStorage();
+  if (cache === undefined || Date.now() - cache.savedAt >= DETAIL_TTL_MS) {
+    return undefined;
+  }
+  return cache;
+}
+
+/** 批量拉取详情：丰度 + 设施标记一并落库。 */
+export async function refreshDetails(
+  planetIds: readonly string[],
+  onProgress?: (done: number, total: number) => void,
+): Promise<DetailCache> {
+  const byPlanet: Record<string, PlanetDetail> = {
+    ...(readDetailStorage()?.byPlanet ?? {}),
+  };
+  let done = 0;
+  for (let i = 0; i < planetIds.length; i += DETAIL_BATCH) {
+    const chunk = planetIds.slice(i, i + DETAIL_BATCH);
+    const res = await fetch('https://api.prunplanner.org/data/planets/multiple/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(chunk),
+    });
+    if (res.ok) {
+      const rows = (await res.json()) as RawPlanetDetail[];
+      for (const row of rows) {
+        const factors: Record<string, number> = {};
+        for (const resource of row.resources ?? []) {
+          if (typeof resource.factor === 'number' && resource.factor >= 0) {
+            factors[resource.material_ticker] = resource.factor;
+          }
+        }
+        byPlanet[row.planet_natural_id] = {
+          factors,
+          facilities: {
+            hasLocalMarket: row.has_localmarket === true,
+            hasCogc: row.has_chamberofcommerce === true,
+            hasWarehouse: row.has_warehouse === true,
+            hasAdm: row.has_administrationcenter === true,
+            hasShipyard: row.has_shipyard === true,
+          },
+        };
+      }
+    }
+    done += chunk.length;
+    onProgress?.(done, planetIds.length);
+  }
+  const cache: DetailCache = { savedAt: Date.now(), byPlanet };
+  try {
+    window.localStorage.setItem(DETAIL_KEY, JSON.stringify(cache));
+  } catch {
+    // 超配额就只留内存态。
+  }
+  return cache;
+}
+
+/**
  * 某颗星球的**失业人数**（不是比例）：选址时「这里还有 1,537 个先驱者没活干」
  * 比「23.6%」有用——总人口不在表里，看到比例也没法换算。
  */

@@ -6,23 +6,24 @@
 // 点星球时先看有没有自己的基地（有 → 原生 BS），再看 XIT JH 有没有该星球的方案
 // （有 → 直接打开那份方案），都没有才带编码开一张空白方案。建材 / 产业 / 方案列表
 // 也从这里一键进入，省掉「记住编码再敲命令」这一步。
-import SectionHeader from '@src/components/SectionHeader.vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import TextInput from '@src/components/forms/TextInput.vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { getMaterialName } from '@src/infrastructure/prun-ui/i18n';
 import { ensureSitesLoaded, hasBase, openPlanet } from '@src/features/XIT/PLAN/open-plan';
-import { fixed02 } from '@src/utils/format';
 import {
   COGC_PROGRAM_CODES,
+  type PlanetDetail,
   type PlanetTrait,
   type SearchPlanet,
   freePlots,
   isFresh,
   programLabel,
   readCache,
+  readDetails,
   readPopr,
+  refreshDetails,
   refreshIndex,
   refreshPopr,
   type Workforce,
@@ -47,7 +48,6 @@ const needWarehouse = ref(false);
 const needAdm = ref(false);
 const needShipyard = ref(false);
 const resourceTicker = ref('');
-const resourceDailyMin = ref<number | undefined>();
 
 // ── 失业人口（人口报告）──
 // 索引里没有人口字段，单独走 `POST /data/planets/popr/`（一次最多 200 颗），
@@ -86,10 +86,15 @@ const poprLoading = ref(false);
 const poprProgress = ref({ done: 0, total: 0 });
 const wfFilter = ref<Partial<Record<WorkforceKey, number>>>({});
 
+// 星球详情（丰度 + 行星项目）走批量接口，缓存 30 天；只对当前结果页里没读过的星球发请求。
+const details = ref<Record<string, PlanetDetail>>(readDetails()?.byPlanet ?? {});
+const detailsLoading = ref(false);
+const detailRequested = new Set<string>();
+
 const hasPopr = computed(() => Object.keys(popr.value).length > 0);
 const wfActive = computed(() => WF_KEYS.some(key => wfFilter.value[key] !== undefined));
 
-const sortKey = ref<'fertility' | 'plots' | 'daily'>('fertility');
+const sortKey = ref<'fertility' | 'plots'>('fertility');
 const limit = ref(120);
 
 const TRAIT_LABELS: Record<PlanetTrait, string> = { LOW: '低', NORMAL: '中', HIGH: '高' };
@@ -150,7 +155,6 @@ function resetFilters() {
   needAdm.value = false;
   needShipyard.value = false;
   resourceTicker.value = '';
-  resourceDailyMin.value = undefined;
   wfFilter.value = {};
   sortKey.value = 'fertility';
   limit.value = 120;
@@ -174,9 +178,8 @@ interface StoredFilters {
   needAdm: boolean;
   needShipyard: boolean;
   resourceTicker: string;
-  resourceDailyMin: number | undefined;
   workforce: Partial<Record<WorkforceKey, number>>;
-  sortKey: 'fertility' | 'plots' | 'daily';
+  sortKey: 'fertility' | 'plots';
   limit: number;
 }
 
@@ -249,9 +252,8 @@ function restoreFilters() {
   needAdm.value = saved.needAdm === true;
   needShipyard.value = saved.needShipyard === true;
   resourceTicker.value = typeof saved.resourceTicker === 'string' ? saved.resourceTicker : '';
-  resourceDailyMin.value = asNumber(saved.resourceDailyMin);
   wfFilter.value = asWorkforce(saved.workforce);
-  if (saved.sortKey === 'fertility' || saved.sortKey === 'plots' || saved.sortKey === 'daily') {
+  if (saved.sortKey === 'fertility' || saved.sortKey === 'plots') {
     sortKey.value = saved.sortKey;
   }
   const limitValue = asNumber(saved.limit);
@@ -276,7 +278,6 @@ function saveFilters() {
     needAdm: needAdm.value,
     needShipyard: needShipyard.value,
     resourceTicker: resourceTicker.value,
-    resourceDailyMin: resourceDailyMin.value,
     workforce: wfFilter.value,
     sortKey: sortKey.value,
     limit: limit.value,
@@ -304,7 +305,6 @@ watch(
     needAdm,
     needShipyard,
     resourceTicker,
-    resourceDailyMin,
     wfFilter,
     sortKey,
     limit,
@@ -356,7 +356,7 @@ const activeFilterCount = computed(() => {
   return n;
 });
 
-/** 资源条件下限：勾了物料才算，日产按「满配上限」比较更符合「这星球值不值得来」。 */
+/** 勾了「含自然资源」时判断星球上是否真有该资源（按满配日产 > 0 判定）。 */
 function dailyOf(planet: SearchPlanet, ticker: string): number {
   const hit = planet.resources.find(r => r.ticker === ticker);
   return hit === undefined ? 0 : hit.maxDaily;
@@ -374,7 +374,6 @@ const matched = computed<SearchPlanet[]>(() => {
   const fert = fertilityMin.value;
   const plots = freePlotsMin.value;
   const ticker = resourceTicker.value;
-  const dailyMin = resourceDailyMin.value;
   const rows = all.filter(p => {
     if (surfaceMode.value === 'rock' && !p.surface) {
       return false;
@@ -419,14 +418,8 @@ const matched = computed<SearchPlanet[]>(() => {
     if (needShipyard.value && !p.hasShipyard) {
       return false;
     }
-    if (ticker !== '') {
-      const daily = dailyOf(p, ticker);
-      if (daily <= 0) {
-        return false;
-      }
-      if (dailyMin !== undefined && daily < dailyMin) {
-        return false;
-      }
+    if (ticker !== '' && dailyOf(p, ticker) <= 0) {
+      return false;
     }
     if (word !== '') {
       const hay = `${p.id} ${p.name}`.toLowerCase();
@@ -439,12 +432,6 @@ const matched = computed<SearchPlanet[]>(() => {
   rows.sort((a, b) => {
     if (sortKey.value === 'plots') {
       return freePlots(b) - freePlots(a);
-    }
-    if (sortKey.value === 'daily') {
-      if (ticker === '') {
-        return freePlots(b) - freePlots(a);
-      }
-      return dailyOf(b, ticker) - dailyOf(a, ticker);
     }
     return b.fertility - a.fertility;
   });
@@ -470,6 +457,81 @@ const filtered = computed<SearchPlanet[]>(() => {
 });
 
 const visible = computed(() => filtered.value.slice(0, limit.value));
+
+// 详情只对当前结果页按需拉取：没读过、这轮也没请求过的编码凑一批（上限 200），
+// 结果落缓存 30 天；失败就撤销「已请求」标记，下次筛选变化时再试。
+async function ensureDetails(planets: readonly SearchPlanet[]) {
+  const missing = [
+    ...new Set(
+      planets
+        .map(planet => planet.id)
+        .filter(id => details.value[id] === undefined && !detailRequested.has(id)),
+    ),
+  ].slice(0, 200);
+  if (missing.length === 0) {
+    return;
+  }
+  for (const id of missing) {
+    detailRequested.add(id);
+  }
+  detailsLoading.value = true;
+  try {
+    const result = await refreshDetails(missing);
+    details.value = { ...details.value, ...result.byPlanet };
+  } catch {
+    for (const id of missing) {
+      detailRequested.delete(id);
+    }
+  } finally {
+    detailsLoading.value = false;
+  }
+}
+
+watch(visible, planets => void ensureDetails(planets), { immediate: true });
+
+/** 丰度按百分比展示；还没读到时用省略号表示在途，读完仍没有才显示破折号。 */
+function factorText(planet: SearchPlanet, ticker: string): string {
+  const factor = details.value[planet.id]?.factors[ticker];
+  if (factor === undefined) {
+    return detailsLoading.value ? '…' : '—';
+  }
+  return `${Math.round(factor * 100)}%`;
+}
+
+/** 行星项目以详情为准：索引里的设施标记会缺项（LS-014b 就没带 WAR/ADM）。 */
+function facilityOf(planet: SearchPlanet) {
+  return (
+    details.value[planet.id]?.facilities ?? {
+      hasLocalMarket: planet.hasLocalMarket,
+      hasCogc: planet.hasCogc,
+      hasWarehouse: planet.hasWarehouse,
+      hasAdm: planet.hasAdm,
+      hasShipyard: planet.hasShipyard,
+    }
+  );
+}
+
+/** 行星项目标签（COGC / LM / WAR / ADM / SHY），按这个顺序排，没有就是空数组。 */
+function facilityTags(planet: SearchPlanet): string[] {
+  const facilities = facilityOf(planet);
+  const tags: string[] = [];
+  if (facilities.hasCogc) {
+    tags.push('COGC');
+  }
+  if (facilities.hasLocalMarket) {
+    tags.push('LM');
+  }
+  if (facilities.hasWarehouse) {
+    tags.push('WAR');
+  }
+  if (facilities.hasAdm) {
+    tags.push('ADM');
+  }
+  if (facilities.hasShipyard) {
+    tags.push('SHY');
+  }
+  return tags;
+}
 
 // 「含资源」列的是**星球上的自然资源**（采掘场能挖的那些），不是全部物料：
 // 从索引里把出现过的 ticker 聚合出来，中文名只是借物料表查显示。
@@ -597,8 +659,6 @@ function topResources(planet: SearchPlanet) {
 
 <template>
   <div :class="$style.root">
-    <SectionHeader>行星搜索</SectionHeader>
-
     <div :class="$style.statusRow">
       <span :class="$style.statusText">
         {{
@@ -648,12 +708,20 @@ function topResources(planet: SearchPlanet) {
             min="0"
             placeholder="块" />
         </label>
+        <label :class="$style.field">
+          <span>含自然资源</span>
+          <select v-model="resourceTicker" :class="$style.select">
+            <option value="">不限</option>
+            <option v-for="option in resourceOptions" :key="option.value" :value="option.value">
+              {{ option.label }}
+            </option>
+          </select>
+        </label>
         <div :class="$style.field">
           <span>排序</span>
           <select v-model="sortKey" :class="$style.select">
             <option value="fertility">肥沃度</option>
             <option value="plots">空闲地块</option>
-            <option value="daily">选定资源日产</option>
           </select>
         </div>
       </div>
@@ -716,22 +784,6 @@ function topResources(planet: SearchPlanet) {
             </button>
           </div>
         </div>
-      </div>
-
-      <div :class="$style.filterRow">
-        <div :class="[$style.field, $style.fieldWide]">
-          <span>COGC 项目</span>
-          <div :class="$style.chips">
-            <button
-              v-for="code in COGC_PROGRAM_CODES"
-              :key="code"
-              type="button"
-              :class="[$style.chip, programFilter.has(code) && $style.chipOn]"
-              @click="toggleProgram(code)">
-              {{ programLabel(code) }}
-            </button>
-          </div>
-        </div>
         <div :class="$style.field">
           <span>必须有</span>
           <div :class="$style.chips">
@@ -767,25 +819,22 @@ function topResources(planet: SearchPlanet) {
             >
           </div>
         </div>
-        <label :class="$style.field">
-          <span>含自然资源</span>
-          <select v-model="resourceTicker" :class="$style.select">
-            <option value="">不限</option>
-            <option v-for="option in resourceOptions" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
-        </label>
-        <label :class="$style.field">
-          <span>满配日产 ≥</span>
-          <input
-            v-model.number="resourceDailyMin"
-            :class="$style.number"
-            type="number"
-            min="0"
-            :disabled="resourceTicker === ''"
-            placeholder="/天" />
-        </label>
+      </div>
+
+      <div :class="$style.filterRow">
+        <div :class="[$style.field, $style.fieldWide]">
+          <span>COGC 项目</span>
+          <div :class="$style.chips">
+            <button
+              v-for="code in COGC_PROGRAM_CODES"
+              :key="code"
+              type="button"
+              :class="[$style.chip, programFilter.has(code) && $style.chipOn]"
+              @click="toggleProgram(code)">
+              {{ programLabel(code) }}
+            </button>
+          </div>
+        </div>
       </div>
 
       <div :class="$style.filterRow">
@@ -837,13 +886,15 @@ function topResources(planet: SearchPlanet) {
       <table :class="$style.table">
         <thead>
           <tr>
-            <th>星球</th>
-            <th>类型</th>
-            <th :class="$style.num">肥沃</th>
-            <th :class="$style.cogcCol">COGC</th>
-            <th :class="$style.num">失业人数</th>
-            <th :class="$style.num">空闲地块</th>
-            <th>主要资源（满配日产）</th>
+            <th :class="$style.center">星球</th>
+            <th :class="$style.typeCol">类型</th>
+            <th :class="[$style.num, $style.fertCol]">肥沃</th>
+            <th :class="[$style.cogcCol, $style.center]">COGC</th>
+            <th :class="$style.center">失业人数</th>
+            <th :class="[$style.plotsCol, $style.center]">空地</th>
+            <th :class="$style.center">
+              主要资源（丰度）<span v-if="detailsLoading" :class="$style.loadingHint">…</span>
+            </th>
             <th>操作</th>
           </tr>
         </thead>
@@ -855,25 +906,32 @@ function topResources(planet: SearchPlanet) {
             @click="onPlanetClick(planet)">
             <td :class="$style.planetCell" @click.stop="openPlanetInfo(planet)">
               <strong>{{ planet.id }}</strong>
-              <span v-if="planet.name !== planet.id">{{ planet.name }}</span>
-              <span v-if="hasBase(planet.id)" :class="$style.baseTag">已有基地</span>
+              <span :class="$style.planetName">
+                {{ planet.name }}
+                <span v-if="hasBase(planet.id)" :class="$style.baseTag">基地</span>
+              </span>
             </td>
             <td :class="$style.typeCell" @click.stop="openPlanetInfo(planet)">
               <span :class="$style.surface">{{ planet.surface ? '岩质' : '气态' }}</span>
-              <span v-if="planet.hasCogc" :class="$style.tag">COGC</span>
-              <span v-if="planet.hasLocalMarket" :class="$style.tag">LM</span>
             </td>
-            <td :class="$style.num" @click.stop="openPlanetInfo(planet)">
+            <td :class="[$style.num, $style.fertCol]" @click.stop="openPlanetInfo(planet)">
               {{ planet.fertility >= 0 ? `${Math.round(planet.fertility * 100)}%` : '—' }}
             </td>
             <td
               :class="[$style.cogcCol, $style.cogcCell]"
               :title="planet.cogcPrograms.map(programLabel).join(' · ')"
               @click.stop="openCogc(planet)">
-              <template v-if="planet.cogcPrograms.length > 0">
-                {{ planet.cogcPrograms.map(programLabel).join('·') }}
-              </template>
-              <span v-else :class="$style.muted">—</span>
+              <span :class="$style.cogcName">
+                <template v-if="planet.cogcPrograms.length > 0">
+                  {{ planet.cogcPrograms.map(programLabel).join('·') }}
+                </template>
+                <span v-else :class="$style.muted">—</span>
+              </span>
+              <span :class="$style.tagRow">
+                <span v-for="tag in facilityTags(planet)" :key="tag" :class="$style.tag">{{
+                  tag
+                }}</span>
+              </span>
             </td>
             <td :class="[$style.num, $style.wfCell]" @click.stop="openPopr(planet)">
               <div v-if="workforceLine(planet)" :class="$style.wfGrid">
@@ -888,13 +946,15 @@ function topResources(planet: SearchPlanet) {
               </div>
               <span v-else :class="$style.muted">—</span>
             </td>
-            <td :class="$style.num" @click.stop="openPlanetInfo(planet)">
+            <td
+              :class="[$style.num, $style.plotsCol, $style.plotsCell]"
+              @click.stop="openPlanetInfo(planet)">
               {{ freePlots(planet) }}
             </td>
             <td :class="$style.resCell">
               <div :class="$style.resGrid">
                 <span v-for="res in topResources(planet)" :key="res.ticker" :class="$style.resSlot">
-                  {{ res.ticker }} <b>{{ fixed02(res.maxDaily) }}</b>
+                  {{ res.ticker }} <b>{{ factorText(planet, res.ticker) }}</b>
                 </span>
               </div>
             </td>
@@ -941,7 +1001,7 @@ function topResources(planet: SearchPlanet) {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px 10px 12px;
+  padding: 6px 10px 12px;
   min-width: 0;
 }
 
@@ -987,7 +1047,8 @@ function topResources(planet: SearchPlanet) {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  align-items: flex-end;
+  align-items: center;
+  min-height: 38px;
 }
 
 .field {
@@ -1154,8 +1215,9 @@ function topResources(planet: SearchPlanet) {
   max-height: 460px;
 }
 
+/* 列宽都按内容固定，表格不再被撑满：宽窗口下右侧留白，也不把类型 / 肥沃列拉宽。 */
 .table {
-  width: 100%;
+  width: max-content;
   border-collapse: collapse;
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
@@ -1190,34 +1252,77 @@ function topResources(planet: SearchPlanet) {
   background: rgba(90, 110, 128, 0.1);
 }
 
-.planetCell strong {
-  font-family: ui-monospace, Consolas, monospace;
+/* 星球列两行：上编码、下名称；固定窄列，长名字自行省略。 */
+.table td.planetCell {
+  width: 88px;
+  min-width: 88px;
+  max-width: 88px;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.2;
+  text-align: center;
 }
 
-.planetCell span {
-  margin-left: 6px;
+.planetCell strong {
+  display: block;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+}
+
+.planetCell .planetName {
+  display: block;
+  overflow: hidden;
   color: rgb(167, 176, 183);
-  font-size: 10.5px;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .planetCell .baseTag {
-  padding: 0 3px;
+  padding: 0 2px;
   border: 1px solid rgba(112, 160, 214, 0.45);
   border-radius: 2px;
   color: rgb(112, 160, 214);
-  font-size: 9.5px;
+  font-size: 9px;
+}
+
+/* 类型列只放地表性质，窄列居中；行星项目挪到 COGC 列第二行。 */
+.table td.typeCell,
+.table th.typeCol {
+  width: 46px;
+  min-width: 46px;
+  max-width: 46px;
+  text-align: center;
 }
 
 .typeCell .surface {
-  margin-right: 4px;
+  display: block;
 }
 
-.typeCell .tag {
-  margin-left: 4px;
-  padding: 0 3px;
+.table .fertCol {
+  width: 56px;
+  min-width: 56px;
+  max-width: 56px;
+}
+
+/* COGC 列两行：上行项目名，下行行星项目标签（COGC / LM / WAR / ADM / SHY）。 */
+.cogcName {
+  display: block;
+}
+
+.tagRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  justify-content: center;
+}
+
+.tag {
+  padding: 0 2px;
   border: 1px solid rgba(128, 128, 128, 0.35);
   border-radius: 2px;
-  font-size: 9.5px;
+  font-size: 9px;
   color: rgb(140, 152, 162);
 }
 
@@ -1225,17 +1330,39 @@ function topResources(planet: SearchPlanet) {
   text-align: right;
 }
 
-/* 保留完整项目名（农业 / 化工 / 土木…），靠窄列 + 自动换行压缩宽度。
-   中间的点不加空格；列固定 48px（内容区≈36px，够放两/三个汉字），多项在单元格内折行。 */
-.table .cogcCol {
+/* .table th 的单类权重更高，居中类要带 .table 才压得住。 */
+.table th.center,
+.table td.center {
+  text-align: center;
+}
+
+.table .plotsCol {
   width: 48px;
   min-width: 48px;
   max-width: 48px;
+}
+
+.table td.plotsCell {
+  font-size: 10.5px;
+}
+
+.loadingHint {
+  margin-left: 2px;
+  color: rgb(112, 160, 214);
+}
+
+/* 保留完整项目名（农业 / 化工 / 土木…），靠窄列 + 自动换行压缩宽度。
+   中间的点不加空格；列固定 48px（内容区≈36px，够放两/三个汉字），多项在单元格内折行。 */
+.table .cogcCol {
+  width: 64px;
+  min-width: 64px;
+  max-width: 64px;
   white-space: normal;
   overflow-wrap: anywhere;
   word-break: break-all;
   line-height: 1.2;
   font-size: 10.5px;
+  text-align: center;
 }
 
 .table td.cogcCell {
@@ -1248,11 +1375,11 @@ function topResources(planet: SearchPlanet) {
   color: rgb(120, 128, 134);
 }
 
-/* 主要资源 2×2：每个格子固定 76px，刚好两格平分 168px 单元格（含 12px 内边距 + 4px 间隙）。 */
+/* 主要资源 2×2：字体缩到 11px 后每格 62px 就够，列宽 62×2 + 4 间隙 + 12 内边距 = 140px。 */
 .table td.resCell {
-  width: 168px;
-  min-width: 168px;
-  max-width: 168px;
+  width: 140px;
+  min-width: 140px;
+  max-width: 140px;
   white-space: normal;
   overflow: visible;
   text-overflow: clip;
@@ -1261,15 +1388,16 @@ function topResources(planet: SearchPlanet) {
 
 .resGrid {
   display: grid;
-  grid-template-columns: repeat(2, 76px);
+  grid-template-columns: repeat(2, 62px);
   gap: 0 4px;
 }
 
 .resSlot {
-  width: 76px;
+  width: 62px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 
