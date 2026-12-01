@@ -586,12 +586,12 @@ function workforceLine(planet: SearchPlanet): Workforce | undefined {
   return popr.value[planet.id];
 }
 
-/** 主要资源：按满配日产取前三，气态星水的日产也算在内。 */
+/** 主要资源：按满配日产取前四，排成 2×2 网格，气态星水的日产也算在内。 */
 function topResources(planet: SearchPlanet) {
   return [...(planet.resources ?? [])]
     .filter(r => r.maxDaily > 0)
     .sort((a, b) => b.maxDaily - a.maxDaily)
-    .slice(0, 3);
+    .slice(0, 4);
 }
 </script>
 
@@ -619,7 +619,7 @@ function topResources(planet: SearchPlanet) {
       <div :class="$style.filterRow">
         <label :class="$style.field">
           <span>星球 / 星系</span>
-          <TextInput v-model="keyword" placeholder="名称或 ID" />
+          <TextInput v-model="keyword" placeholder="名称或 ID" :class="$style.keywordInput" />
         </label>
         <label :class="$style.field">
           <span>地表</span>
@@ -876,41 +876,47 @@ function topResources(planet: SearchPlanet) {
               <span v-else :class="$style.muted">—</span>
             </td>
             <td :class="[$style.num, $style.wfCell]" @click.stop="openPopr(planet)">
-              <template v-if="workforceLine(planet)">
+              <div v-if="workforceLine(planet)" :class="$style.wfGrid">
                 <span
                   v-for="key in WF_KEYS"
                   :key="key"
                   :class="$style.wfTag"
                   :style="{ WebkitTextFillColor: WF_COLORS[key] }">
-                  {{ WF_SHORT[key] }}{{ workforceLine(planet)?.[key] }}
+                  <span :class="$style.wfName">{{ WF_SHORT[key] }}</span>
+                  <span :class="$style.wfCount">{{ workforceLine(planet)?.[key] }}</span>
                 </span>
-              </template>
+              </div>
               <span v-else :class="$style.muted">—</span>
             </td>
             <td :class="$style.num" @click.stop="openPlanetInfo(planet)">
               {{ freePlots(planet) }}
             </td>
             <td :class="$style.resCell">
-              <template v-for="(res, index) in topResources(planet)" :key="res.ticker">
-                <span v-if="index > 0" :class="$style.resSep">·</span>
-                <span :class="$style.res"
-                  >{{ res.ticker }} <b>{{ fixed02(res.maxDaily) }}</b></span
-                >
-              </template>
+              <div :class="$style.resGrid">
+                <span v-for="res in topResources(planet)" :key="res.ticker" :class="$style.resSlot">
+                  {{ res.ticker }} <b>{{ fixed02(res.maxDaily) }}</b>
+                </span>
+              </div>
             </td>
             <td :class="$style.actions" @click.stop>
-              <button type="button" :class="$style.action" @click="onPlanetClick(planet)">
-                {{ hasBase(planet.id) ? '基地' : '规划' }}
-              </button>
-              <button type="button" :class="$style.action" @click="openCommand('BMAT')"
-                >建材</button
-              >
-              <button type="button" :class="$style.action" @click="openCommand('IND')">产业</button>
-              <button type="button" :class="$style.action" @click="openCommand('JH')">方案</button>
+              <div :class="$style.actionGrid">
+                <button type="button" :class="$style.action" @click="onPlanetClick(planet)">
+                  {{ hasBase(planet.id) ? '基地' : '规划' }}
+                </button>
+                <button type="button" :class="$style.action" @click="openCommand('BMAT')"
+                  >建材</button
+                >
+                <button type="button" :class="$style.action" @click="openCommand('IND')"
+                  >产业</button
+                >
+                <button type="button" :class="$style.action" @click="openCommand('JH')"
+                  >方案</button
+                >
+              </div>
             </td>
           </tr>
           <tr v-if="visible.length === 0">
-            <td colspan="7" :class="$style.empty">
+            <td colspan="8" :class="$style.empty">
               {{
                 cache
                   ? `没有符合条件的星球（索引里共 ${cache.planets.length.toLocaleString()} 颗），放宽条件试试。`
@@ -1009,6 +1015,17 @@ function topResources(planet: SearchPlanet) {
   font-size: 11.5px;
 }
 
+/* TextInput 组件自带一套更大的输入样式，和旁边的 select / number 不齐。
+   只改这一处的内层 input，让首行五个控件同高同字号。 */
+.keywordInput input {
+  box-sizing: border-box;
+  height: 22px;
+  min-width: 96px;
+  padding: 0 4px;
+  font: inherit;
+  font-size: 11.5px;
+}
+
 .number {
   width: 76px;
   min-width: 0;
@@ -1073,20 +1090,47 @@ function topResources(planet: SearchPlanet) {
   padding: 0 3px;
 }
 
-.wfCell {
+/* 五类失业人数：固定 172px，五组各占 1fr（组内约 30px，够放五位数），
+   组内上名称 / 下人数。覆盖通用 td 的 nowrap + ellipsis，否则网格会被压成一行。 */
+.table td.wfCell {
+  width: 172px;
+  min-width: 172px;
+  max-width: 172px;
+  text-align: center;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
   color: rgb(150, 170, 190);
   font-size: 10.5px;
 }
 
+.wfGrid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
+  align-items: start;
+}
+
 /* 中性浅底的小徽章：字色由内联 WebkitTextFillColor 按类别锁定，主题引擎不接管它。 */
 .wfTag {
-  display: inline-block;
-  min-width: 30px;
-  margin-left: 2px;
-  padding: 0 3px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  padding: 0 1px;
   border-radius: 2px;
   background: rgba(128, 128, 128, 0.13);
   font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.wfName {
+  opacity: 0.75;
+  font-size: 9.5px;
+}
+
+.wfCount {
+  font-size: 10.5px;
 }
 
 .filterFooter {
@@ -1182,15 +1226,15 @@ function topResources(planet: SearchPlanet) {
 }
 
 /* 保留完整项目名（农业 / 化工 / 土木…），靠窄列 + 自动换行压缩宽度。
-   中间的点不加空格；列固定 72px，超过就在单元格内折行，不再撑宽整张表。 */
+   中间的点不加空格；列固定 48px（内容区≈36px，够放两/三个汉字），多项在单元格内折行。 */
 .table .cogcCol {
-  width: 72px;
-  min-width: 72px;
-  max-width: 72px;
+  width: 48px;
+  min-width: 48px;
+  max-width: 48px;
   white-space: normal;
   overflow-wrap: anywhere;
   word-break: break-all;
-  line-height: 1.25;
+  line-height: 1.2;
   font-size: 10.5px;
 }
 
@@ -1204,33 +1248,64 @@ function topResources(planet: SearchPlanet) {
   color: rgb(120, 128, 134);
 }
 
-.resCell {
+/* 主要资源 2×2：每个格子固定 76px，刚好两格平分 168px 单元格（含 12px 内边距 + 4px 间隙）。 */
+.table td.resCell {
+  width: 168px;
+  min-width: 168px;
+  max-width: 168px;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
   color: rgb(167, 176, 183);
 }
 
-.resSep {
-  margin: 0 4px;
-  color: rgb(120, 128, 134);
+.resGrid {
+  display: grid;
+  grid-template-columns: repeat(2, 76px);
+  gap: 0 4px;
 }
 
-.res b {
+.resSlot {
+  width: 76px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.resSlot b {
   color: inherit;
   font-weight: 600;
 }
 
-.actions {
-  white-space: nowrap;
+/* 操作按钮 2×2：两行、每行两个，整列宽度固定。 */
+.table td.actions {
+  width: 96px;
+  min-width: 96px;
+  max-width: 96px;
+  padding: 1px 3px;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.actionGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px 2px;
 }
 
 .action {
+  display: block;
+  width: 100%;
   border: 1px solid transparent;
   border-radius: 2px;
   background: transparent;
   color: rgb(112, 160, 214);
   font: inherit;
   font-size: 10.5px;
-  padding: 0 5px;
-  margin-left: 2px;
+  padding: 0 2px;
+  margin: 0;
   cursor: pointer;
 }
 
