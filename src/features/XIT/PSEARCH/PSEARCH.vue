@@ -29,14 +29,7 @@ import {
   refreshPopr,
   type Workforce,
 } from './psearch-index';
-import {
-  CX_SYSTEMS,
-  ensureJumps,
-  jumpsError,
-  jumpsFor,
-  jumpsReady,
-  type ExchangeCode,
-} from './psearch-jumps';
+import { CX_SYSTEMS, jumpsFor, type ExchangeCode } from './psearch-jumps';
 
 const cache = ref(readCache());
 const loading = ref(false);
@@ -412,7 +405,7 @@ function fertilityText(planet: SearchPlanet): string {
  * 星图未就绪时返回 undefined（表格显示「—」，排序排到最后）。
  */
 function jumpOf(planet: SearchPlanet): { code: ExchangeCode; value: number } | undefined {
-  const jumps = jumpsFor(planet.systemId);
+  const jumps = jumpsFor(planet.id);
   if (jumps === undefined) {
     return undefined;
   }
@@ -506,9 +499,8 @@ const matched = computed<SearchPlanet[]>(() => {
     if (ticker !== '' && dailyOf(p, ticker) <= 0) {
       return false;
     }
-    // 跳跃筛选：星图还没就绪时先不拦，避免刚打开就把结果清空。
-    if (jumpLimit.value !== undefined && jumpsReady.value) {
-      const jumps = jumpsFor(p.systemId);
+    if (jumpLimit.value !== undefined) {
+      const jumps = jumpsFor(p.id);
       if (jumps === undefined) {
         return false;
       }
@@ -714,8 +706,6 @@ onMounted(() => {
   restoreFilters();
   // 基地归属需要站点列表；提前静默拉取，点星球时不用等。
   void ensureSitesLoaded();
-  // 星图是固定数据，第一次打开时拉一次（算好跳数后筛选才会生效）。
-  void ensureJumps();
   const cached = cache.value;
   if (cached === undefined || !isFresh(cached)) {
     void reload(false);
@@ -1011,8 +1001,6 @@ function topResources(planet: SearchPlanet) {
               data-tooltip-position="top"
               @input="jumpLimitText = ($event.target as HTMLInputElement).value" />
             <span :class="$style.jumpUnit">跳</span>
-            <span v-if="jumpsError" :class="$style.jumpWarn">星图加载失败，跳跃条件暂不生效</span>
-            <span v-else-if="!jumpsReady" :class="$style.jumpWarn">星图加载中…</span>
           </div>
         </div>
       </div>
