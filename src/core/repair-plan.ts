@@ -112,7 +112,17 @@ import { getBuildingLastRepair } from '@src/infrastructure/prun-api/data/sites';
 
 export interface OptimalRepair {
   optimalDay: number;
+  /**
+   * 次优日：整条利润曲线上**第二高**的日点（排除最优日前后 5 天的邻域）。
+   * 曲线是台阶状（维修成本按天取整），所以不用再平滑，排除邻域后的全局最大
+   * 就是玩家眼里的「第二高的那个小高峰」。
+   */
+  altDay?: number;
 }
+
+// 主峰邻域要排除几天：维修成本按天取整，最优附近常是一段平台（±2~3 天几乎同高），
+// 不排除的话「第二高」会落在平台边缘，和最优只差 1 天，标黄提醒就没有意义了。
+const ALT_EXCLUDE_DAYS = 5;
 
 export interface RepairUnit {
   dailyRevenue: number;
@@ -169,11 +179,25 @@ export function calculateOptimalRepair(units: RepairUnit[]): OptimalRepair | und
   if (!isFinite(bestProfit)) {
     return undefined;
   }
-  return { optimalDay: bestDay };
+  // 次高峰：最优日前后 5 天之外的最高点（玩家的「第二有性价比的时点」）。
+  let altDay: number | undefined;
+  let altProfit = -Infinity;
+  for (const { day, profit } of profitCurve) {
+    if (!Number.isFinite(profit) || Math.abs(day - bestDay) <= ALT_EXCLUDE_DAYS) {
+      continue;
+    }
+    if (profit > altProfit) {
+      altProfit = profit;
+      altDay = day;
+    }
+  }
+  return { optimalDay: bestDay, altDay };
 }
 
 export interface OptimalDayInfo {
   day: number;
+  /** 次优日（见 OptimalRepair.altDay），没有可用的次高点时省略。 */
+  altDay?: number;
   /**
    * true = 该值来自「全部建筑净收益 ≤ 0」的满折旧兜底（180 天），不是 sweep 出的
    * 经济最优。调用方应据此说明来源，避免玩家把它当成算错。
@@ -253,8 +277,10 @@ function calculateOptimalDayFor(site: PrunApi.Site, ticker?: string): OptimalDay
   if (!dataIncomplete && units.length > 0 && units.every(u => u.dailyRevenue <= 0)) {
     return { day: NON_PROFIT_DAY, nonProfit: true };
   }
-  const optimalDay = calculateOptimalRepair(units)?.optimalDay;
-  return optimalDay === undefined ? undefined : { day: optimalDay, nonProfit: false };
+  const optimal = calculateOptimalRepair(units);
+  return optimal === undefined
+    ? undefined
+    : { day: optimal.optimalDay, altDay: optimal.altDay, nonProfit: false };
 }
 
 // 整站统一最优间隔（FLEET 维修列沿用，只要天数）。

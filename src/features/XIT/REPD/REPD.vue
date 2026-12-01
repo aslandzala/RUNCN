@@ -120,18 +120,30 @@ const STATUS_COLORS: Record<RepairBoardStatus, string> = {
   unknown: 'rgba(0, 0, 0, 0)',
 };
 
-function statusStyle(status: RepairBoardStatus) {
+// 错过最优、但还有次优时点时的配色：整行 + 天数格都用这一套暖黄。
+const ALT_COLOR = 'rgba(240, 173, 78, 0.22)';
+const ALT_TEXT_COLOR = '#a86b00';
+const altRowStyle = { backgroundColor: ALT_COLOR };
+
+function statusStyle(status: RepairBoardStatus, alt = false) {
+  if (alt) {
+    return { backgroundColor: ALT_COLOR, color: ALT_TEXT_COLOR, fontWeight: 'bold' };
+  }
   return status === 'overdue'
     ? { backgroundColor: STATUS_COLORS.overdue, color: '#d9534f', fontWeight: 'bold' }
     : { backgroundColor: STATUS_COLORS[status] };
 }
 
-function formatCost(value?: number) {
-  return value === undefined ? '--' : formatCurrency(value);
+/** 剩余天数文本：错过最优的按次优天数显示，并标注「次优」。 */
+function remainingLabel(dueIn: number, altDueIn?: number) {
+  if (altDueIn !== undefined) {
+    return `${Math.floor(altDueIn)}（次优）`;
+  }
+  return String(Math.floor(dueIn));
 }
 
-function remainingText(dueIn: number) {
-  return String(Math.floor(dueIn));
+function formatCost(value?: number) {
+  return value === undefined ? '--' : formatCurrency(value);
 }
 
 // 明细里的「整站目标」是整站统一口径（所有类型一起修的 sweep），
@@ -607,7 +619,13 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
             <tr
               v-for="base in filteredBases"
               :key="base.siteId"
-              :style="base.siteId === selected?.siteId ? selectedRowStyle : undefined"
+              :style="
+                base.siteId === selected?.siteId
+                  ? selectedRowStyle
+                  : base.altActive
+                    ? altRowStyle
+                    : undefined
+              "
               @click="selectedSiteId = base.siteId">
               <td :style="base.siteId === selected?.siteId ? selectedAccentStyle : undefined">
                 <PrunLink inline :command="`BRA ${base.naturalId}`">
@@ -620,8 +638,8 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                   {{ base.targetPending ? '—' : fixed0(base.targetDay) }}
                 </Tooltip>
               </td>
-              <td :class="$style.numeric" :style="statusStyle(base.status)">
-                {{ base.targetPending ? '—' : remainingText(base.dueIn) }}
+              <td :class="$style.numeric" :style="statusStyle(base.status, base.altActive)">
+                {{ base.targetPending ? '—' : remainingLabel(base.dueIn, base.altDueIn) }}
               </td>
               <td :class="$style.numeric">{{ percent1(base.condition) }}</td>
               <td :class="$style.numeric">{{ formatCost(base.billCost) }}</td>
@@ -675,7 +693,11 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
               </tr>
             </thead>
             <tbody>
-              <tr v-for="type in selected.types" :key="type.ticker" :data-repd-type="type.ticker">
+              <tr
+                v-for="type in selected.types"
+                :key="type.ticker"
+                :data-repd-type="type.ticker"
+                :style="type.altActive ? altRowStyle : undefined">
                 <td :class="$style.checkCol">
                   <input
                     type="checkbox"
@@ -691,8 +713,8 @@ const repairMaterials = computed<{ ticker: string; need: number; have: number; m
                 </td>
                 <td :class="$style.numeric">{{ type.count }}</td>
                 <td :class="$style.numeric">{{ fixed1(type.ageDays) }}</td>
-                <td :class="$style.numeric" :style="statusStyle(typeStatus(type))">
-                  {{ type.targetPending ? '—' : remainingText(type.dueIn) }}
+                <td :class="$style.numeric" :style="statusStyle(typeStatus(type), type.altActive)">
+                  {{ type.targetPending ? '—' : remainingLabel(type.dueIn, type.altDueIn) }}
                 </td>
               </tr>
             </tbody>
