@@ -893,7 +893,7 @@ function topResources(planet: SearchPlanet) {
             <th :class="$style.center">失业人数</th>
             <th :class="[$style.plotsCol, $style.center]">空地</th>
             <th :class="$style.center">
-              主要资源（丰度）<span v-if="detailsLoading" :class="$style.loadingHint">…</span>
+              资源丰度<span v-if="detailsLoading" :class="$style.loadingHint">…</span>
             </th>
             <th>操作</th>
           </tr>
@@ -905,11 +905,11 @@ function topResources(planet: SearchPlanet) {
             :class="$style.row"
             @click="onPlanetClick(planet)">
             <td :class="$style.planetCell" @click.stop="openPlanetInfo(planet)">
-              <strong>{{ planet.id }}</strong>
-              <span :class="$style.planetName">
-                {{ planet.name }}
+              <span :class="$style.planetCodeRow">
+                <strong>{{ planet.id }}</strong>
                 <span v-if="hasBase(planet.id)" :class="$style.baseTag">基地</span>
               </span>
+              <span :class="$style.planetName">{{ planet.name }}</span>
             </td>
             <td :class="$style.typeCell" @click.stop="openPlanetInfo(planet)">
               <span :class="$style.surface">{{ planet.surface ? '岩质' : '气态' }}</span>
@@ -1215,9 +1215,11 @@ function topResources(planet: SearchPlanet) {
   max-height: 460px;
 }
 
-/* 列宽都按内容固定，表格不再被撑满：宽窗口下右侧留白，也不把类型 / 肥沃列拉宽。 */
+/* 固定布局 + 100% 宽：表格随窗口伸缩，但各数据列按 th 上的宽度保持紧凑，
+   多出来的宽度全给最后一列（操作），不会被类型 / 肥沃列吃掉。 */
 .table {
-  width: max-content;
+  width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
@@ -1264,8 +1266,15 @@ function topResources(planet: SearchPlanet) {
   text-align: center;
 }
 
+/* 第一行：编码 + 基地标记并排，第二行才是星球名。 */
+.planetCodeRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
 .planetCell strong {
-  display: block;
   font-family: ui-monospace, Consolas, monospace;
   font-size: 11px;
 }
@@ -1311,10 +1320,11 @@ function topResources(planet: SearchPlanet) {
   display: block;
 }
 
+/* 行星项目一行排开：COGC / LM / WAR / ADM / SHY 最多五个，140px 列宽刚好放下。 */
 .tagRow {
   display: flex;
-  flex-wrap: wrap;
-  gap: 2px;
+  flex-wrap: nowrap;
+  gap: 1px;
   justify-content: center;
 }
 
@@ -1354,9 +1364,9 @@ function topResources(planet: SearchPlanet) {
 /* 保留完整项目名（农业 / 化工 / 土木…），靠窄列 + 自动换行压缩宽度。
    中间的点不加空格；列固定 48px（内容区≈36px，够放两/三个汉字），多项在单元格内折行。 */
 .table .cogcCol {
-  width: 64px;
-  min-width: 64px;
-  max-width: 64px;
+  width: 140px;
+  min-width: 140px;
+  max-width: 140px;
   white-space: normal;
   overflow-wrap: anywhere;
   word-break: break-all;
