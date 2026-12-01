@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// XIT GOVH「基建建造」页：从 0 级起算行星项目 +
-// 基础设施建筑 + 仓库升级所需的全部物料，联动本地订单簿报价与 XIT CBUY 采购。
+// XIT GOVH「基建建造」页：按 oog 的 infra-calc 口径，算行星项目 + 基础设施建筑 +
+// 仓库升级所需的全部物料（默认从「当前等级」起，可切换成「0 级起」规划新星球），
+// 联动本地订单簿报价与 XIT CBUY 采购。
 // 系数与公式固化在 govh-buildings.ts，运行时零外部请求。
 
 import PrunButton from '@src/components/PrunButton.vue';
@@ -12,6 +13,7 @@ import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { formatCurrency } from '@src/utils/format';
 import { setGovhQuote } from './govh-quote';
+import { CUSTOM_PLANET } from './govh-constants';
 import { readPrices, subscribePrices } from './govh-prices';
 import {
   BUILDING_MAX_LEVEL,
@@ -51,10 +53,22 @@ const props = defineProps<{
   governmentPlaceholder?: string;
   /** 整星基地数（含其他公司），基地给安全 / 健康各 +50，推荐要把它算成基线供给 */
   baseCount?: number;
+  /**
+   * baseCount 是否已确认是「整星」口径。未确认时父组件退化成自有基地数，
+   * 只统计本公司的基地会把基线算小、导致推荐多建一座建筑。
+   */
+  baseCountConfirmed?: boolean;
   /** 面板「刷新数据」的次数：变化即作废本组件缓存的仓库等级，重新开 WAR 读一次 */
   refreshToken?: number;
+  /** 父组件读 POPR / POPI 快照失败时的错误文案（补给页原来的提示只在那一页显示） */
+  snapshotError?: string;
+  /** 父组件是否正在读快照 */
+  snapshotLoading?: boolean;
 }>();
-const emit = defineEmits<{ 'update:government': [value: string] }>();
+const emit = defineEmits<{
+  'update:government': [value: string];
+  refresh: [];
+}>();
 
 const selectedProjects = ref<Set<string>>(new Set());
 const levels = ref<Record<string, number>>(
@@ -72,9 +86,20 @@ const fromCurrent = ref(true);
 // 目标星球：优先用「已选中 / 正在读取」的编码，而不是等快照读回来的那个。切到 B 时
 // 快照会先被清空，如果只认 snapshot.planet，那几秒里送货星球还停在 A、WAR / PLI 也
 // 不知道该读哪——读取失败时甚至会一直停在 A。
-const selectedPlanet = computed(
-  () => props.planet?.trim() || props.snapshot?.planet || props.government || '',
-);
+const selectedPlanet = computed(() => {
+  const fromProp = props.planet?.trim();
+  if (fromProp) {
+    return fromProp;
+  }
+  const fromSnapshot = props.snapshot?.planet?.trim();
+  if (fromSnapshot) {
+    return fromSnapshot;
+  }
+  // government 可能是「自定义编码…」的哨兵值，那不是星球：
+  // 直接显示会变成「当前等级 __custom__」「正在读取 __custom__ 的现有基建等级…」。
+  const government = props.government?.trim() ?? '';
+  return government === CUSTOM_PLANET ? '' : government;
+});
 
 // WAR / PLI 按「已提交星球」读，不跟手输草稿：自定义编码是逐字输入的自由文本，
 // 每敲一个字符 planet 就变一次，按它读会给每个前缀排队开 WAR / PLI 窗口（游戏只认
@@ -109,12 +134,44 @@ const warehouseUnknown = computed(() => warehouseOriginUnknown.value && warehous
 // 含「当前等级未就绪」的导出统一拦截：几个未知任一命中都不能按当前等级算增量。
 // 行星项目的建成状态也算一条：状态还没读到（PLI 未回）时勾的项目可能其实已建成，
 // 那时放行导出会把整张建造单（整座船厂）重复采购一遍。状态到了再放行。
+// 同一颗星球点「刷新数据」时，父组件会保留旧快照直到新的 POPI 读完：这段窗口里
+// 「当前等级」是旧值，若玩家刚升过级、目标又正好等于新等级，导出会按旧等级算出一张
+// 已经修完的账单。所以刷新期间也拦住「当前等级起」的导出（0 级起不受影响）。
+const snapshotRefreshing = computed(() => props.snapshotLoading === true);
+
+// ── 行星项目建成状态 ──
+// 数据来自 PLI 窗口的「行星项目」区块：那里**只列已建成的项目**，命中即代表已建成。
+// 读不到（窗口超时 / 星球无效）时统一显示「—」，不猜。
+type BuildStatus = 'built' | 'missing' | 'unknown';
+
+const builtProjects = ref<Set<string> | undefined>(undefined);
+let projectsSeq = 0;
+
+// 行星项目的建成状态还没读到（PLI 未回）：在 exportBlocked 之前声明，
+// 避免 computed 之间出现「先引用、后定义」的顺序依赖。
+// 读取是「还没回来」还是「回来了但没有」（PLI 窗口超时 / 星球无效）：两者都拿不到状态，
+// 但提示文案与补救动作不同，所以要分开记。
+const projectsFailed = ref(false);
+// 当前星球的行星项目建成状态还没读到，而清单里已经有勾选的项目：
+// 这些项目可能其实已经建好（PLI 只列已建成项），这时导出等于把整张建造单再买一遍。
+// 「0 级起」不认源星球的建成状态，不受这条约束。
+const projectsUnknown = computed(
+  () => fromCurrent.value && builtProjects.value === undefined && selectedProjects.value.size > 0,
+);
+
 const exportBlocked = computed(
-  () => currentLevelsUnknown.value || warehouseUnknown.value || projectsUnknown.value,
+  () =>
+    (snapshotRefreshing.value && fromCurrent.value) ||
+    currentLevelsUnknown.value ||
+    warehouseUnknown.value ||
+    projectsUnknown.value,
 );
 // 提示文案要能区分「正在读」和「读失败」：前者等一下就好，后者得点「刷新数据」重试。
 const exportBlockedHint = computed(() => {
   const planet = selectedPlanet.value;
+  if (snapshotRefreshing.value && fromCurrent.value) {
+    return `正在刷新 ${planet} 的现有基建等级，读完才能按「当前等级起」算增量（也可切「0 级起」）。`;
+  }
   if (currentLevelsUnknown.value) {
     return `正在读取 ${planet} 的现有基建等级，读完才能按「当前等级起」算增量（也可切「0 级起」按全新星球规划）。`;
   }
@@ -133,6 +190,10 @@ const exportBlockedHint = computed(() => {
 // 把某一项往上调才产生增量材料。
 // 换星球时目标整体归位到新星球的起点——否则上一个星球调高的目标会留在这里，
 // 按不存在的等级算材料。
+// 推荐结果说明文案。声明必须在最早那个 immediate watcher 之前：换星球的分支会清它，
+// 声明放在后面就会撞上暂时性死区（挂载时直接 ReferenceError）。
+const recommendNote = ref('');
+
 let lastPlanet = '';
 watch(
   [metadataPlanet, startLevels],
@@ -144,6 +205,7 @@ watch(
       // 船厂会连整张建造单一起算到 B 上。
       selectedProjects.value = new Set();
       recommendApplied.value = false;
+      recommendNote.value = '';
     }
     if (!fromCurrent.value) {
       return;
@@ -204,7 +266,7 @@ let warehouseSeq = 0;
 
 // 读某个星球的仓库等级。planet 由调用方显式传入：切星球时旧的一次读取可能还在
 // 路上，不能让它去读「当前选中星球」（那已经是另一个星球了）。
-async function loadWarehouseLevel(planetInput: string) {
+async function loadWarehouseLevel(planetInput: string, force = false) {
   const planet = planetInput.trim();
   // 每次调用都要推进序号——包括下面命中缓存直接返回的分支。否则「A 读取中 → 切到
   // 有缓存的 B（不推进序号）→ A 的结果回来通过序号校验」会把 A 的等级写到 B 上
@@ -216,6 +278,11 @@ async function loadWarehouseLevel(planetInput: string) {
   warehouseReading.value = false;
   if (planet === '') {
     return;
+  }
+  // 刷新数据时这只是「刚才读的」，仓库可能已经在别处升过级：丢掉这颗星球的旧值重读，
+  // 否则切走再切回仍按升级前的等级算账单（1 级 → 2 级凭空多算 600 BBH）。
+  if (force) {
+    warehouseLevels.delete(planet.toUpperCase());
   }
   const cached = warehouseLevels.get(planet.toUpperCase());
   if (cached !== undefined) {
@@ -247,17 +314,50 @@ async function loadWarehouseLevel(planetInput: string) {
 // 窗口关闭动画期间会复用同一个壳，并发时后一个会拿到前一个正在关闭的窗口，解析必然
 // 失败（表现为状态一直「—」）。每步之后都要确认「选的还是这个星球」：切星球时旧的
 // 一条链可能还在等窗口，它的返回值会盖掉新星球的状态。
-function reloadPlanetData(planet: string) {
+// 整条读取链的守卫：切星球、连点「刷新数据」都会重开一条链，旧链的每一步都不许再
+// 写状态（否则 A 的结果会盖掉 B 的）。
+let reloadSeq = 0;
+
+// 同一颗星球的 PLI 读取去重：A→B→A 或连点刷新会连着发起两次同样的读取，而每次都要
+// 排 3~9 秒的 hidden 窗口队列，后一次会整体推迟真正的结果。
+const projectsInFlight = new Map<string, Promise<Set<string> | undefined>>();
+
+function readProjectsOnce(planet: string, force = false) {
+  const key = planet.trim().toUpperCase();
+  // force：手动刷新时不吃在途结果。旧读取可能正在关窗、也解析得比「刚建成」更早，
+  // 复用它会把刷新前拿到的项目状态当成最新的。
+  if (!force) {
+    const running = projectsInFlight.get(key);
+    if (running !== undefined) {
+      return running;
+    }
+  }
+  const task = readBuiltPlanetProjects(planet).finally(() => {
+    // 只清自己这一条：force 期间可能已经被新的一条替换掉了。
+    if (projectsInFlight.get(key) === task) {
+      projectsInFlight.delete(key);
+    }
+  });
+  projectsInFlight.set(key, task);
+  return task;
+}
+
+function reloadPlanetData(planet: string, force = false) {
   const target = planet.trim();
+  const seq = ++reloadSeq;
+  // 入口就把上一颗星球的建成状态清掉：WAR 读完（1~9 秒）之前状态一直挂着旧值，
+  // 新星球 B 已建成而 A 未建成时，项目会被判成「未建成」、CBUY 也不拦截，
+  // 导出就是重复采购。宁可先显示「—」。
+  builtProjects.value = undefined;
+  projectsFailed.value = false;
+  // 作废还在路上的 PLI 读取：它的结果属于上一条链。
+  projectsSeq++;
   void (async () => {
-    await loadWarehouseLevel(target);
-    if (metadataPlanet.value !== target) {
+    await loadWarehouseLevel(target, force);
+    if (seq !== reloadSeq || metadataPlanet.value !== target || disposed.value) {
       return;
     }
-    await loadBuiltProjects(target);
-    if (metadataPlanet.value !== target) {
-      return;
-    }
+    await loadBuiltProjects(target, force);
   })();
 }
 
@@ -272,18 +372,22 @@ watch(
       return;
     }
     warehouseLevels.clear();
-    reloadPlanetData(metadataPlanet.value);
+    reloadPlanetData(metadataPlanet.value, true);
   },
 );
-const destination = ref(
-  props.committedPlanet?.trim() || props.planet?.trim() || props.defaultPlanet || '',
-);
+// 只认「已提交星球」或父组件给的默认值，**不认手输草稿**：自定义模式下草稿是逐字
+// 变的（可能只有 `VH-`），拿它当送货星球会在导出的 CBUY 清单里写出半个编码。
+const destination = ref(props.committedPlanet?.trim() || props.defaultPlanet?.trim() || '');
 // 送货星球跟着「已提交星球」走，而不是跟着快照或手输草稿：切到 B 时快照要先清空再读，
 // 只认 snapshot.planet 的话，那几秒里送货星球还停在 A，导出的 CBUY 清单（含 OPEN SFC
 // 那一步）就会指向 A；跟着手输草稿又会在编码只敲了一半时把 CBUY 指向不存在的星球。
 watch(metadataPlanet, (next, prev) => {
   if (next && next !== prev) {
     destination.value = next;
+  } else if (next === '' && prev !== undefined && prev !== '') {
+    // 星球被清空（切到「自定义编码…」或取消选择）时别留着上一颗星球的编码：
+    // 那时候清单里的 OPEN SFC 步骤会指向一颗已经不该出现在这里的星球。
+    destination.value = '';
   }
 });
 const priceNonce = ref(0);
@@ -323,8 +427,9 @@ function clampInt(value: number | string, max: number): number {
 }
 
 function normalizeLevels() {
-  // 用户手动改过目标等级：推荐结果不再代表当前配置，取消按钮的「已应用」下划线。
+  // 用户手动改过目标等级：推荐结果不再代表当前配置，按钮下划线与提示一起撤掉。
   recommendApplied.value = false;
+  recommendNote.value = '';
   const next: Record<string, number> = {};
   for (const building of SCALABLE_BUILDINGS) {
     const floor = startLevels.value[building.code] ?? 0;
@@ -340,18 +445,7 @@ function normalizeLevels() {
   );
 }
 
-// ── 行星项目建成状态 ──
-// 数据来自 PLI 窗口的「行星项目」区块：那里**只列已建成的项目**，命中即代表已建成。
-// 读不到（窗口超时 / 星球无效）时统一显示「—」，不猜。
-type BuildStatus = 'built' | 'missing' | 'unknown';
-
-const builtProjects = ref<Set<string> | undefined>(undefined);
-// 读取是「还没回来」还是「回来了但没有」（PLI 窗口超时 / 星球无效）：两者都拿不到状态，
-// 但提示文案与补救动作不同，所以要分开记。
-const projectsFailed = ref(false);
-let projectsSeq = 0;
-
-async function loadBuiltProjects(planet: string) {
+async function loadBuiltProjects(planet: string, force = false) {
   if (planet === '') {
     builtProjects.value = undefined;
     projectsFailed.value = false;
@@ -362,7 +456,7 @@ async function loadBuiltProjects(planet: string) {
   // 已建成的显示成「未建成」还能勾上，导出就是重复采购。
   builtProjects.value = undefined;
   projectsFailed.value = false;
-  const result = await readBuiltPlanetProjects(planet);
+  const result = await readProjectsOnce(planet, force);
   if (seq !== projectsSeq) {
     return;
   }
@@ -401,13 +495,6 @@ function statusLabel(id: string): string {
   return STATUS_LABELS[projectStatus(id)];
 }
 
-// 当前星球的行星项目建成状态还没读到，而清单里已经有勾选的项目：
-// 这些项目可能其实已经建好（PLI 只列已建成项），这时导出等于把整张建造单再买一遍。
-// 「0 级起」不认源星球的建成状态，不受这条约束。
-const projectsUnknown = computed(
-  () => fromCurrent.value && builtProjects.value === undefined && selectedProjects.value.size > 0,
-);
-
 // ── 行星项目卡片 ──
 // 已建成的项目不再计入购物清单（点了也没有材料要买），直接忽略点击。
 function toggleProject(id: string) {
@@ -426,6 +513,15 @@ function toggleProject(id: string) {
 // 从「0 级起」切回「当前等级起」：源星球上已建成、刚才按全新星球勾上的项目要摘掉，
 // 否则清单里会多出根本不需要采购的项目。
 watch(fromCurrent, current => {
+  // 两个方向都要撤掉推荐结果：切到「0 级起」后材料清单换了起点，旧推荐的高亮与
+  // 满足度说明已经不成立；切回「当前等级起」时同样。
+  recommendApplied.value = false;
+  recommendNote.value = '';
+  // 切回「当前等级起」：源星球的起点回来了，目标和仓库都要抬回起点，
+  // 否则会出现「当前 3 / 目标 0」这种倒挂（目标按 0 级算，等于少算一整段材料）。
+  if (current) {
+    normalizeLevels();
+  }
   if (!current || builtProjects.value === undefined) {
     return;
   }
@@ -436,16 +532,43 @@ watch(fromCurrent, current => {
   }
 });
 
-const prices = computed<Record<string, number | undefined>>(() => {
+// 一次读数供两处用：原来 prices 与 exchanges 各调一次 readPrices，而且 exchanges
+// 不依赖 priceNonce——点「更新价格」后它会拿着旧读数不重算。
+const livePrices = computed(() => {
   void priceNonce.value; // 依赖：手动刷新时强制重算
-  const live = readPrices(priceTickers.value);
-  return Object.fromEntries(priceTickers.value.map(ticker => [ticker, live[ticker]?.price]));
+  return readPrices(priceTickers.value);
 });
 
-const exchanges = computed<Record<string, string>>(() => {
-  const live = readPrices(tickers.value);
-  return Object.fromEntries(tickers.value.map(ticker => [ticker, live[ticker]?.exchange ?? '—']));
-});
+const prices = computed<Record<string, number | undefined>>(() =>
+  Object.fromEntries(priceTickers.value.map(ticker => [ticker, livePrices.value[ticker]?.price])),
+);
+// 候选报价还在排队读取。此时 stepCost 会把未到货的物料按单价 1 计分，推荐出来的
+// 顺序是「用料多少」而不是市价；订阅完成后由 watch 解除，推荐按钮才放行。
+const pricesSettling = ref(false);
+// 订单簿是「点一下才读」的：打开面板就自动订阅会向服务器请求 CXOB，不符合
+// 「除登记例外外，触发服务器通信的操作必须由用户显式点击」的规范。
+// 点过「更新价格」或第一次点「推荐」之后才置 true，之后清单变化只补新材料。
+const pricesSubscribed = ref(false);
+const unpricedCount = computed(
+  () => priceTickers.value.filter(ticker => prices.value[ticker] === undefined).length,
+);
+
+async function settlePrices(tickers: readonly string[], force = false) {
+  pricesSettling.value = true;
+  try {
+    await subscribePrices(tickers, () => disposed.value, force);
+  } finally {
+    if (!disposed.value) {
+      pricesSettling.value = false;
+    }
+  }
+}
+
+const exchanges = computed<Record<string, string>>(() =>
+  Object.fromEntries(
+    tickers.value.map(ticker => [ticker, livePrices.value[ticker]?.exchange ?? '—']),
+  ),
+);
 
 interface Row {
   ticker: string;
@@ -489,12 +612,14 @@ const isEmpty = computed(() => rows.value.length === 0);
 
 async function refreshPrices() {
   priceNonce.value++;
+  pricesSubscribed.value = true;
   info.value = '正在从本地订单簿更新价格（不会连接任何外部网站）…';
-  await subscribePrices(tickers.value, () => disposed.value, true);
+  // 订阅候选全量而不是「已选物料」：一个都没勾时 tickers 为空，会清掉订阅并报 0 / 0。
+  await settlePrices(priceTickers.value, true);
   if (disposed.value) {
     return;
   }
-  info.value = `本地订单簿已更新：${pricedCount.value} / ${tickers.value.length} 种物料有实时买一价`;
+  info.value = `本地订单簿已更新：${pricedCount.value} / ${rows.value.length} 种需采购物料有实时买一价`;
 }
 
 function openCbuy() {
@@ -517,15 +642,13 @@ function openCbuy() {
 
 function resetAll() {
   selectedProjects.value = new Set();
+  recommendNote.value = '';
+  recommendApplied.value = false;
   levels.value = Object.fromEntries(
     SCALABLE_BUILDINGS.map(building => [building.code, startLevels.value[building.code] ?? 0]),
   );
   warehouseLevel.value = warehouseStartLevel.value;
 }
-
-// ── 按人口与满足度推荐配置 ──
-// 成本口径：这一级所需材料的本地买价合计；缺报价的物料按 1 计价，只用于相对排序。
-const recommendNote = ref('');
 
 function stepCost(code: string, from: number, to: number): number {
   const building = SCALABLE_BUILDINGS.find(item => item.code === code);
@@ -539,23 +662,43 @@ function stepCost(code: string, from: number, to: number): number {
   return total;
 }
 
-function applyRecommend() {
+async function applyRecommend() {
+  // 首次点「推荐」时才订报价：stepCost 要按市价排序，没有报价只能按占位价。
+  if (!pricesSubscribed.value) {
+    await settlePrices(priceTickers.value);
+    if (disposed.value) {
+      return;
+    }
+    pricesSubscribed.value = true;
+  }
   const snapshot = props.snapshot;
   if (!snapshot) {
     info.value = '先在上方选择政府 / 星球，读到人口数据后才能推荐。';
     return;
   }
+  if (pricesSettling.value) {
+    info.value = '候选物料的订单簿报价还在读取，读完后再推荐，避免按占位价排序。';
+    return;
+  }
   recommendApplied.value = true;
   // 基地给安全 / 健康各 +50（与 govh-model 的 computeProvided 同口径）。这是确定值，
   // 交给推荐当基线，避免「现有基建没喂饱」时把基地供给反推小了、进而多建一座建筑。
-  const basePoints = 50 * Math.max(0, props.baseCount ?? 0);
+  // 两个前提：① 基地数是整星口径（父组件 fallback 只数自有基地，会少算基线）；
+  // ② 「0 级起」规划的是送货星球，只有当它还等于读数星球时，读数星球的基地数才是
+  // 目标基线的真实值——否则 A 星 10 座基地会给刚起步的 B 星白送 500 点供给。
+  const sourcePlanet = snapshot.planet?.trim().toUpperCase();
+  const targetPlanet = destination.value.trim().toUpperCase();
+  const foreignTarget =
+    !fromCurrent.value && !!sourcePlanet && !!targetPlanet && sourcePlanet !== targetPlanet;
+  const baseConfirmed = props.baseCountConfirmed !== false && !foreignTarget;
+  const basePoints = baseConfirmed ? 50 * Math.max(0, props.baseCount ?? 0) : undefined;
   const result = recommendLevels({
     population: snapshot.population,
     origin: startLevels.value,
     // 真实现有等级：选「0 级起」时起点全 0，但星球上的基建还在贡献满足度，
     // 不能被当成基地给的免费基线（否则推荐会认为需求已满足、返回空清单）。
     existing: snapshot.levels,
-    baseSupply: { SAFETY: basePoints, HEALTH: basePoints },
+    baseSupply: basePoints === undefined ? undefined : { SAFETY: basePoints, HEALTH: basePoints },
     fulfillment: snapshot.fulfillment,
     cost: stepCost,
   });
@@ -591,29 +734,51 @@ function applyRecommend() {
   if (INFRA_NEEDS.some(need => capped.capped[need])) {
     notes.push(`受维生现值 ${Math.round(raw.LIFE_SUPPORT * 100)}% 层间封顶，实际达不到更高`);
   }
+  if (foreignTarget) {
+    notes.push('目标星球与读数星球不同，未计入基地基线（按现有满足度反推）');
+  } else if (!baseConfirmed) {
+    // 让用户知道这次推荐的基线是反推的：整星基地数还没读到，只能用自有基地或
+    // 现有满足度估算，多建 / 少建一座都可能。
+    notes.push('整星基地数未确认，基线按现有满足度反推');
+  }
+  if (unpricedCount.value > 0) {
+    // 没有报价的物料在 stepCost 里按单价 1 计分，排序不等于真实市价——明确说出来，
+    // 玩家可以点「更新价格」重试，而不是以为推荐已经按市场成本排过序。
+    notes.push(`${unpricedCount.value} 种候选物料无报价，按单价 1 参与排序`);
+  }
   if (notes.length === 0) {
     notes.push('送料率不足时按同比例折算');
   }
   recommendNote.value = `建议后满足度：${parts.join(' · ')}（${notes.join('；')}）`;
 }
 
-// 进页面就把全部候选材料的价格订上（分批、自动关窗），之后清单变化只补新出现的。
-// subscribePrices 内部按「物料.市场」去重，重复调用不会重开窗口。
-watch(
-  priceTickers,
-  next => {
-    void subscribePrices(next, () => disposed.value);
-  },
-  { immediate: true },
-);
+// 用户显式开启过订阅后，清单变化只补新出现的物料（subscribePrices 内部按
+// 「物料.市场」去重，重复调用不会重开窗口）；没点过就不触发，等「更新价格」或「推荐」。
+watch(priceTickers, () => {
+  if (!pricesSubscribed.value) {
+    return;
+  }
+  void settlePrices(priceTickers.value);
+});
 
 onUnmounted(() => {
   disposed.value = true;
+  // 作废还在跑的读取链：WAR 返回后如果只判断 reloadSeq / metadataPlanet，
+  // 面板已经关掉了仍会去开 PLI 隐藏窗口，白占窗口队列、拖慢别的操作。
+  reloadSeq++;
 });
 </script>
 
 <template>
   <div :class="$style.root" data-govh-build>
+    <!-- 快照读取失败时，建造页原来只显示「正在读取现有基建等级…」，用户看不出是读失败了。
+         错误条与重试入口放在这里，和补给页那一处共用同一条 error。 -->
+    <div v-if="snapshotError" :class="$style.snapshotError" data-govh-build-error>
+      <span>{{ snapshotError }}</span>
+      <PrunButton dark :disabled="snapshotLoading" @click="emit('refresh')">
+        {{ snapshotLoading ? '读取中…' : '重试' }}
+      </PrunButton>
+    </div>
     <div :class="$style.lead">
       默认按「政府当前等级 → 目标等级」算增量；切到「0 级起」就是规划一座全新星球。
       行星项目一次性建造，基础设施建筑与仓库逐级累加，价格来自本地订单簿。
@@ -627,6 +792,11 @@ onUnmounted(() => {
           data-govh-build-government
           @change="emit('update:government', ($event.target as HTMLSelectElement).value)">
           <option value="" disabled>{{ governmentPlaceholder ?? '选择我管理的政府' }}</option>
+          <!-- 正在输自定义编码时，父组件给的是哨兵值，选项列表里没有它，下拉框会空着。
+               补一条同值选项让框里始终有字（编码还没落定时显示「未填」）。 -->
+          <option v-if="government === CUSTOM_PLANET" :value="CUSTOM_PLANET">
+            自定义编码…（未指定）
+          </option>
           <option v-for="option in governments ?? []" :key="option.value" :value="option.value">
             {{ option.label }}
           </option>
@@ -666,7 +836,7 @@ onUnmounted(() => {
           projectStatus(project.id) === 'built' && $style.projectBuilt,
         ]"
         :disabled="projectStatus(project.id) === 'built'"
-        :title="projectStatus(project.id) === 'built' ? '该星球已建成，无需采购' : undefined"
+        :data-tooltip="projectStatus(project.id) === 'built' ? '该星球已建成，无需采购' : undefined"
         :data-govh-build-project="project.id"
         @click="toggleProject(project.id)">
         <span :class="$style.projectName">{{ project.name }}</span>
@@ -694,11 +864,12 @@ onUnmounted(() => {
           <PrunButton
             :primary="recommendApplied"
             :dark="!recommendApplied"
+            :disabled="pricesSettling"
             :class="recommendApplied && $style.recommendOn"
             data-govh-build-recommend
             :data-govh-build-recommended="recommendApplied ? '1' : '0'"
             @click="applyRecommend">
-            按人口与满足度推荐
+            {{ pricesSettling ? '读取报价中…' : '按人口与满足度推荐' }}
           </PrunButton>
         </div>
         <div v-if="recommendNote" :class="$style.recommendNote">{{ recommendNote }}</div>
@@ -824,7 +995,9 @@ onUnmounted(() => {
                 <td :class="$style.num">
                   {{ row.price === undefined ? '—' : formatCurrency(row.price) }}
                 </td>
-                <td :class="$style.num">{{ formatCurrency(row.subtotal) }}</td>
+                <td :class="$style.num">
+                  {{ row.price === undefined ? '—' : formatCurrency(row.subtotal) }}
+                </td>
                 <td :class="$style.num">{{ row.weight.toFixed(2) }}</td>
                 <td :class="$style.num">{{ row.volume.toFixed(2) }}</td>
                 <td>{{ row.exchange }}</td>
@@ -832,10 +1005,21 @@ onUnmounted(() => {
             </tbody>
             <tfoot>
               <tr :class="$style.totalRow">
-                <td>合计（{{ rows.length }} 种）</td>
+                <td>
+                  合计（{{ rows.length }} 种）
+                  <!-- 有物料没有买价时，这个合计只统计有报价的部分，必须标出来，
+                       否则会被当成「全部材料的采购成本」。 -->
+                  <span
+                    v-if="pricedCount > 0 && pricedCount < rows.length"
+                    :class="$style.totalNote">
+                    已报价小计 · {{ rows.length - pricedCount }} 种缺价
+                  </span>
+                </td>
                 <td :class="$style.num" />
                 <td :class="$style.num" />
-                <td :class="$style.num" data-govh-build-total>{{ formatCurrency(totalCost) }}</td>
+                <td :class="$style.num" data-govh-build-total>
+                  {{ pricedCount === 0 ? '—' : formatCurrency(totalCost) }}
+                </td>
                 <td :class="$style.num">{{ totalWeight.toFixed(2) }}</td>
                 <td :class="$style.num">{{ totalVolume.toFixed(2) }}</td>
                 <td />
@@ -903,6 +1087,26 @@ onUnmounted(() => {
    在浅底上等于隐形；border 走的是另一条重写路径，落成 rgba(187,187,187,.42)（与
    REPD 分界线同款，肉眼可辨）。阈值 740px：.column 是 flex-basis 360 + gap 12，
    并排至少要 732px，堆叠时不画线。 */
+/* 错误条不是 .columns 的子节点，不能写进容器查询里：容器查询只对容器的后代生效，
+   写在里面会导致窄面板下这条提示完全没有样式。 */
+.snapshotError {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border: 1px solid rgba(196, 92, 84, 0.45);
+  border-left-width: 3px;
+  border-radius: 2px;
+  background: rgba(196, 92, 84, 0.08);
+  color: rgb(160, 62, 56);
+  font-size: 11px;
+}
+
+.snapshotError span {
+  flex: 1;
+  min-width: 0;
+}
+
 @container (min-width: 740px) {
   .columnRight {
     border-left: 1px solid var(--rp-cc-border-strong, rgba(90, 110, 128, 0.45));
@@ -949,11 +1153,6 @@ onUnmounted(() => {
 .recommendOn {
   text-decoration: underline;
   text-underline-offset: 2px;
-}
-
-.startInput {
-  width: 2.6em;
-  text-align: right;
 }
 
 .projects {
