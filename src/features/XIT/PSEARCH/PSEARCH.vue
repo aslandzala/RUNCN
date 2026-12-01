@@ -152,8 +152,166 @@ function resetFilters() {
   resourceTicker.value = '';
   resourceDailyMin.value = undefined;
   wfFilter.value = {};
+  sortKey.value = 'fertility';
   limit.value = 120;
 }
+
+// 筛选条件跨窗口保留：关掉 XIT PSEARCH 再打开（或刷新页面）时沿用上次的条件，
+// 省掉每次重新勾十几个选项。只存条件，不存结果——结果仍按打开时的索引缓存重算。
+const FILTERS_STORAGE_KEY = 'rp-psearch-filters-v1';
+interface StoredFilters {
+  keyword: string;
+  surfaceMode: 'any' | 'rock' | 'gas';
+  fertilityMin: number | undefined;
+  freePlotsMin: number | undefined;
+  gravity: PlanetTrait[];
+  pressure: PlanetTrait[];
+  temperature: PlanetTrait[];
+  programs: string[];
+  needLocalMarket: boolean;
+  needCogc: boolean;
+  needWarehouse: boolean;
+  needAdm: boolean;
+  needShipyard: boolean;
+  resourceTicker: string;
+  resourceDailyMin: number | undefined;
+  workforce: Partial<Record<WorkforceKey, number>>;
+  sortKey: 'fertility' | 'plots' | 'daily';
+  limit: number;
+}
+
+function readStoredFilters(): Partial<StoredFilters> | undefined {
+  try {
+    const raw = localStorage.getItem(FILTERS_STORAGE_KEY);
+    if (!raw) {
+      return undefined;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === 'object' && parsed !== null
+      ? (parsed as Partial<StoredFilters>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function asNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function asTraitSet(value: unknown): Set<PlanetTrait> {
+  return new Set(
+    Array.isArray(value)
+      ? value.filter((item): item is PlanetTrait => TRAITS.includes(item as PlanetTrait))
+      : [],
+  );
+}
+
+function asStringSet(value: unknown): Set<string> {
+  return new Set(
+    Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [],
+  );
+}
+
+function asWorkforce(value: unknown): Partial<Record<WorkforceKey, number>> {
+  if (typeof value !== 'object' || value === null) {
+    return {};
+  }
+  const raw = value as Record<string, unknown>;
+  return Object.fromEntries(
+    WF_KEYS.flatMap(key => {
+      const n = asNumber(raw[key]);
+      return n === undefined ? [] : [[key, n]];
+    }),
+  ) as Partial<Record<WorkforceKey, number>>;
+}
+
+function restoreFilters() {
+  const saved = readStoredFilters();
+  if (!saved) {
+    return;
+  }
+  if (typeof saved.keyword === 'string') {
+    keyword.value = saved.keyword;
+  }
+  if (saved.surfaceMode === 'any' || saved.surfaceMode === 'rock' || saved.surfaceMode === 'gas') {
+    surfaceMode.value = saved.surfaceMode;
+  }
+  fertilityMin.value = asNumber(saved.fertilityMin);
+  freePlotsMin.value = asNumber(saved.freePlotsMin);
+  gravityFilter.value = asTraitSet(saved.gravity);
+  pressureFilter.value = asTraitSet(saved.pressure);
+  temperatureFilter.value = asTraitSet(saved.temperature);
+  programFilter.value = asStringSet(saved.programs);
+  needLocalMarket.value = saved.needLocalMarket === true;
+  needCogc.value = saved.needCogc === true;
+  needWarehouse.value = saved.needWarehouse === true;
+  needAdm.value = saved.needAdm === true;
+  needShipyard.value = saved.needShipyard === true;
+  resourceTicker.value = typeof saved.resourceTicker === 'string' ? saved.resourceTicker : '';
+  resourceDailyMin.value = asNumber(saved.resourceDailyMin);
+  wfFilter.value = asWorkforce(saved.workforce);
+  if (saved.sortKey === 'fertility' || saved.sortKey === 'plots' || saved.sortKey === 'daily') {
+    sortKey.value = saved.sortKey;
+  }
+  const limitValue = asNumber(saved.limit);
+  if (limitValue !== undefined && limitValue >= 120) {
+    limit.value = Math.min(10000, Math.round(limitValue));
+  }
+}
+
+function saveFilters() {
+  const data: StoredFilters = {
+    keyword: keyword.value,
+    surfaceMode: surfaceMode.value,
+    fertilityMin: fertilityMin.value,
+    freePlotsMin: freePlotsMin.value,
+    gravity: [...gravityFilter.value],
+    pressure: [...pressureFilter.value],
+    temperature: [...temperatureFilter.value],
+    programs: [...programFilter.value],
+    needLocalMarket: needLocalMarket.value,
+    needCogc: needCogc.value,
+    needWarehouse: needWarehouse.value,
+    needAdm: needAdm.value,
+    needShipyard: needShipyard.value,
+    resourceTicker: resourceTicker.value,
+    resourceDailyMin: resourceDailyMin.value,
+    workforce: wfFilter.value,
+    sortKey: sortKey.value,
+    limit: limit.value,
+  };
+  try {
+    localStorage.setItem(FILTERS_STORAGE_KEY, JSON.stringify(data));
+  } catch {
+    // 隐私模式 / 配额满时静默跳过，筛选仍能在当前窗口正常用。
+  }
+}
+
+watch(
+  [
+    keyword,
+    surfaceMode,
+    fertilityMin,
+    freePlotsMin,
+    gravityFilter,
+    pressureFilter,
+    temperatureFilter,
+    programFilter,
+    needLocalMarket,
+    needCogc,
+    needWarehouse,
+    needAdm,
+    needShipyard,
+    resourceTicker,
+    resourceDailyMin,
+    wfFilter,
+    sortKey,
+    limit,
+  ],
+  saveFilters,
+  { deep: true },
+);
 
 const activeFilterCount = computed(() => {
   let n = 0;
@@ -387,6 +545,8 @@ async function reload(force: boolean) {
 }
 
 onMounted(() => {
+  // 先恢复上次的筛选条件，再读缓存——结果表按恢复后的条件一次算好，不闪默认结果。
+  restoreFilters();
   // 基地归属需要站点列表；提前静默拉取，点星球时不用等。
   void ensureSitesLoaded();
   const cached = cache.value;
@@ -424,11 +584,6 @@ function openCommand(command: string) {
 /** 五个劳动力类型的失业人数：没读到该星球时返回 undefined。 */
 function workforceLine(planet: SearchPlanet): Workforce | undefined {
   return popr.value[planet.id];
-}
-
-/** COGC 列用单字简称（农 / 化 / 土…），完整名放原生 title，列宽能压下来。 */
-function programShort(code: string): string {
-  return programLabel(code).slice(0, 1);
 }
 
 /** 主要资源：按满配日产取前三，气态星水的日产也算在内。 */
@@ -493,6 +648,14 @@ function topResources(planet: SearchPlanet) {
             min="0"
             placeholder="块" />
         </label>
+        <div :class="$style.field">
+          <span>排序</span>
+          <select v-model="sortKey" :class="$style.select">
+            <option value="fertility">肥沃度</option>
+            <option value="plots">空闲地块</option>
+            <option value="daily">选定资源日产</option>
+          </select>
+        </div>
       </div>
 
       <div :class="$style.filterRow">
@@ -569,9 +732,6 @@ function topResources(planet: SearchPlanet) {
             </button>
           </div>
         </div>
-      </div>
-
-      <div :class="$style.filterRow">
         <div :class="$style.field">
           <span>必须有</span>
           <div :class="$style.chips">
@@ -626,14 +786,6 @@ function topResources(planet: SearchPlanet) {
             :disabled="resourceTicker === ''"
             placeholder="/天" />
         </label>
-        <div :class="$style.field">
-          <span>排序</span>
-          <select v-model="sortKey" :class="$style.select">
-            <option value="fertility">肥沃度</option>
-            <option value="plots">空闲地块</option>
-            <option value="daily">选定资源日产</option>
-          </select>
-        </div>
       </div>
 
       <div :class="$style.filterRow">
@@ -688,7 +840,7 @@ function topResources(planet: SearchPlanet) {
             <th>星球</th>
             <th>类型</th>
             <th :class="$style.num">肥沃</th>
-            <th>COGC</th>
+            <th :class="$style.cogcCol">COGC</th>
             <th :class="$style.num">失业人数</th>
             <th :class="$style.num">空闲地块</th>
             <th>主要资源（满配日产）</th>
@@ -715,11 +867,11 @@ function topResources(planet: SearchPlanet) {
               {{ planet.fertility >= 0 ? `${Math.round(planet.fertility * 100)}%` : '—' }}
             </td>
             <td
-              :class="$style.cogcCell"
+              :class="[$style.cogcCol, $style.cogcCell]"
               :title="planet.cogcPrograms.map(programLabel).join(' · ')"
               @click.stop="openCogc(planet)">
               <template v-if="planet.cogcPrograms.length > 0">
-                {{ planet.cogcPrograms.map(programShort).join('') }}
+                {{ planet.cogcPrograms.map(programLabel).join('·') }}
               </template>
               <span v-else :class="$style.muted">—</span>
             </td>
@@ -1029,8 +1181,23 @@ function topResources(planet: SearchPlanet) {
   text-align: right;
 }
 
-.cogcCell {
+/* 保留完整项目名（农业 / 化工 / 土木…），靠窄列 + 自动换行压缩宽度。
+   中间的点不加空格；列固定 72px，超过就在单元格内折行，不再撑宽整张表。 */
+.table .cogcCol {
+  width: 72px;
+  min-width: 72px;
+  max-width: 72px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  line-height: 1.25;
+  font-size: 10.5px;
+}
+
+.table td.cogcCell {
   color: rgb(150, 170, 190);
+  overflow: visible;
+  text-overflow: clip;
 }
 
 .muted {
