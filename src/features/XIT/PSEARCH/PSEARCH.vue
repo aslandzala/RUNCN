@@ -9,7 +9,6 @@
 import SectionHeader from '@src/components/SectionHeader.vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import TextInput from '@src/components/forms/TextInput.vue';
-import Tooltip from '@src/components/Tooltip.vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { getMaterialName } from '@src/infrastructure/prun-ui/i18n';
@@ -64,6 +63,24 @@ const WF_LABELS: Record<WorkforceKey, string> = {
   scientist: '科学家',
 };
 
+// 结果表里的简称：每类一个带色小徽章，数字紧跟在简称后面，省掉「这是哪一类」的猜测。
+// 颜色用 inline style + WebkitTextFillColor 锁住：主题引擎会改写 stylesheet 里的
+// 带色背景规则，唯独不接管 -webkit-text-fill-color。
+const WF_SHORT: Record<WorkforceKey, string> = {
+  pioneer: '先',
+  settler: '定',
+  technician: '技',
+  engineer: '工',
+  scientist: '科',
+};
+const WF_COLORS: Record<WorkforceKey, string> = {
+  pioneer: '#185FA5',
+  settler: '#378ADD',
+  technician: '#BA7517',
+  engineer: '#1D9E75',
+  scientist: '#7F77DD',
+};
+
 const popr = ref<Record<string, Workforce>>(readPopr()?.byPlanet ?? {});
 const poprLoading = ref(false);
 const poprProgress = ref({ done: 0, total: 0 });
@@ -96,6 +113,16 @@ function toggleTrait(kind: TraitFilterKey, trait: PlanetTrait) {
     next.add(trait);
   }
   target.value = next;
+}
+
+/** 「任意」= 三档全选；再按一次清空。全选与空集在过滤上等价，只是视觉状态不同。 */
+function isAllTraits(kind: TraitFilterKey): boolean {
+  return traitFilters[kind].value.size === TRAITS.length;
+}
+
+function toggleAllTraits(kind: TraitFilterKey) {
+  const target = traitFilters[kind];
+  target.value = isAllTraits(kind) ? new Set() : new Set(TRAITS);
 }
 
 function toggleProgram(code: string) {
@@ -142,9 +169,10 @@ const activeFilterCount = computed(() => {
   if (freePlotsMin.value !== undefined) {
     n++;
   }
-  n += gravityFilter.value.size > 0 ? 1 : 0;
-  n += pressureFilter.value.size > 0 ? 1 : 0;
-  n += temperatureFilter.value.size > 0 ? 1 : 0;
+  // 三档全选等于不过滤，和「任意」一样不计入条件数。
+  n += gravityFilter.value.size > 0 && !isAllTraits('gravity') ? 1 : 0;
+  n += pressureFilter.value.size > 0 && !isAllTraits('pressure') ? 1 : 0;
+  n += temperatureFilter.value.size > 0 && !isAllTraits('temperature') ? 1 : 0;
   n += programFilter.value.size > 0 ? 1 : 0;
   if (needLocalMarket.value) {
     n++;
@@ -368,7 +396,21 @@ onMounted(() => {
 });
 
 // ── 联动其它 XIT 命令 ──
-// 星球行：已有基地开原生 BS，有 XIT JH 方案直接开方案，否则开空白规划。
+// 星球名开原生 PLI（星球详情）；操作列的「基地 / 规划」才开规划，
+// 避免点星球名和按钮做同一件事。
+function openPlanetInfo(planet: SearchPlanet) {
+  showBuffer(`PLI ${planet.id}`);
+}
+
+function openPopr(planet: SearchPlanet) {
+  showBuffer(`POPR ${planet.id}`);
+}
+
+function openCogc(planet: SearchPlanet) {
+  showBuffer(`COGC ${planet.id}`);
+}
+
+// 星球行其余位置：已有基地开原生 BS，有 XIT JH 方案直接开方案，否则开空白规划。
 function onPlanetClick(planet: SearchPlanet) {
   void openPlanet(planet.id);
 }
@@ -379,13 +421,14 @@ function openCommand(command: string) {
   showBuffer(`XIT ${command}`);
 }
 
-/** 五个劳动力类型的**失业人数**，压成一行小字（没读到该星球时返回 undefined）。 */
-function workforceLine(planet: SearchPlanet): string | undefined {
-  const data = popr.value[planet.id];
-  if (data === undefined) {
-    return undefined;
-  }
-  return WF_KEYS.map(key => data[key]).join('·');
+/** 五个劳动力类型的失业人数：没读到该星球时返回 undefined。 */
+function workforceLine(planet: SearchPlanet): Workforce | undefined {
+  return popr.value[planet.id];
+}
+
+/** COGC 列用单字简称（农 / 化 / 土…），完整名放原生 title，列宽能压下来。 */
+function programShort(code: string): string {
+  return programLabel(code).slice(0, 1);
 }
 
 /** 主要资源：按满配日产取前三，气态星水的日产也算在内。 */
@@ -457,6 +500,12 @@ function topResources(planet: SearchPlanet) {
           <span>重力</span>
           <div :class="$style.chips">
             <button
+              type="button"
+              :class="[$style.chip, $style.chipAny, isAllTraits('gravity') && $style.chipOn]"
+              @click="toggleAllTraits('gravity')">
+              任意
+            </button>
+            <button
               v-for="trait in TRAITS"
               :key="`g-${trait}`"
               type="button"
@@ -470,6 +519,12 @@ function topResources(planet: SearchPlanet) {
           <span>气压</span>
           <div :class="$style.chips">
             <button
+              type="button"
+              :class="[$style.chip, $style.chipAny, isAllTraits('pressure') && $style.chipOn]"
+              @click="toggleAllTraits('pressure')">
+              任意
+            </button>
+            <button
               v-for="trait in TRAITS"
               :key="`p-${trait}`"
               type="button"
@@ -482,6 +537,12 @@ function topResources(planet: SearchPlanet) {
         <div :class="$style.field">
           <span>温度</span>
           <div :class="$style.chips">
+            <button
+              type="button"
+              :class="[$style.chip, $style.chipAny, isAllTraits('temperature') && $style.chipOn]"
+              @click="toggleAllTraits('temperature')">
+              任意
+            </button>
             <button
               v-for="trait in TRAITS"
               :key="`t-${trait}`"
@@ -628,15 +689,8 @@ function topResources(planet: SearchPlanet) {
             <th>类型</th>
             <th :class="$style.num">肥沃</th>
             <th>COGC</th>
-            <th :class="$style.num">
-              <Tooltip
-                position="bottom"
-                :max-width="240"
-                tooltip="先驱者 · 定居者 · 技工 · 工程师 · 科学家的失业人数">
-                失业人数
-              </Tooltip>
-            </th>
-            <th :class="$style.num">空闲/总地块</th>
+            <th :class="$style.num">失业人数</th>
+            <th :class="$style.num">空闲地块</th>
             <th>主要资源（满配日产）</th>
             <th>操作</th>
           </tr>
@@ -647,27 +701,43 @@ function topResources(planet: SearchPlanet) {
             :key="planet.id"
             :class="$style.row"
             @click="onPlanetClick(planet)">
-            <td :class="$style.planetCell">
+            <td :class="$style.planetCell" @click.stop="openPlanetInfo(planet)">
               <strong>{{ planet.id }}</strong>
               <span v-if="planet.name !== planet.id">{{ planet.name }}</span>
               <span v-if="hasBase(planet.id)" :class="$style.baseTag">已有基地</span>
             </td>
-            <td :class="$style.typeCell">
+            <td :class="$style.typeCell" @click.stop="openPlanetInfo(planet)">
               <span :class="$style.surface">{{ planet.surface ? '岩质' : '气态' }}</span>
               <span v-if="planet.hasCogc" :class="$style.tag">COGC</span>
               <span v-if="planet.hasLocalMarket" :class="$style.tag">LM</span>
             </td>
-            <td :class="$style.num">
+            <td :class="$style.num" @click.stop="openPlanetInfo(planet)">
               {{ planet.fertility >= 0 ? `${Math.round(planet.fertility * 100)}%` : '—' }}
             </td>
-            <td :class="$style.cogcCell">
+            <td
+              :class="$style.cogcCell"
+              :title="planet.cogcPrograms.map(programLabel).join(' · ')"
+              @click.stop="openCogc(planet)">
               <template v-if="planet.cogcPrograms.length > 0">
-                {{ planet.cogcPrograms.map(programLabel).join(' · ') }}
+                {{ planet.cogcPrograms.map(programShort).join('') }}
               </template>
               <span v-else :class="$style.muted">—</span>
             </td>
-            <td :class="[$style.num, $style.wfCell]">{{ workforceLine(planet) ?? '—' }}</td>
-            <td :class="$style.num">{{ freePlots(planet) }} / {{ planet.plotsTotal }}</td>
+            <td :class="[$style.num, $style.wfCell]" @click.stop="openPopr(planet)">
+              <template v-if="workforceLine(planet)">
+                <span
+                  v-for="key in WF_KEYS"
+                  :key="key"
+                  :class="$style.wfTag"
+                  :style="{ WebkitTextFillColor: WF_COLORS[key] }">
+                  {{ WF_SHORT[key] }}{{ workforceLine(planet)?.[key] }}
+                </span>
+              </template>
+              <span v-else :class="$style.muted">—</span>
+            </td>
+            <td :class="$style.num" @click.stop="openPlanetInfo(planet)">
+              {{ freePlots(planet) }}
+            </td>
             <td :class="$style.resCell">
               <template v-for="(res, index) in topResources(planet)" :key="res.ticker">
                 <span v-if="index > 0" :class="$style.resSep">·</span>
@@ -814,9 +884,17 @@ function topResources(planet: SearchPlanet) {
   background: rgba(128, 128, 128, 0.14);
 }
 
+.chipAny {
+  color: rgb(112, 160, 214);
+  border-style: dashed;
+}
+
 .chipOn {
   border-color: rgb(112, 160, 214);
-  background: rgba(112, 160, 214, 0.22);
+  border-style: solid;
+  border-width: 1px;
+  background: rgba(112, 160, 214, 0.32);
+  font-weight: 600;
 }
 
 .wfItem {
@@ -846,6 +924,17 @@ function topResources(planet: SearchPlanet) {
 .wfCell {
   color: rgb(150, 170, 190);
   font-size: 10.5px;
+}
+
+/* 中性浅底的小徽章：字色由内联 WebkitTextFillColor 按类别锁定，主题引擎不接管它。 */
+.wfTag {
+  display: inline-block;
+  min-width: 30px;
+  margin-left: 2px;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: rgba(128, 128, 128, 0.13);
+  font-variant-numeric: tabular-nums;
 }
 
 .filterFooter {
