@@ -120,10 +120,6 @@ export interface OptimalRepair {
   altDay?: number;
 }
 
-// 主峰邻域要排除几天：维修成本按天取整，最优附近常是一段平台（±2~3 天几乎同高），
-// 不排除的话「第二高」会落在平台边缘，和最优只差 1 天，标黄提醒就没有意义了。
-const ALT_EXCLUDE_DAYS = 5;
-
 export interface RepairUnit {
   dailyRevenue: number;
   fullMaterials: PrunApi.MaterialAmount[];
@@ -179,11 +175,22 @@ export function calculateOptimalRepair(units: RepairUnit[]): OptimalRepair | und
   if (!isFinite(bestProfit)) {
     return undefined;
   }
-  // 次高峰：最优日前后 5 天之外的最高点（玩家的「第二有性价比的时点」）。
+  // 次优只在最优**之后**找：玩家不会提前修，所以"下一次机会"必须是更晚的日期。
+  // 取最优之后各局部峰的利润最高者（曲线有台阶抖动，逐点取最大会落在下降段的
+  // 锯齿上，只有局部极大才是真正的"小高峰"）。
   let altDay: number | undefined;
   let altProfit = -Infinity;
-  for (const { day, profit } of profitCurve) {
-    if (!Number.isFinite(profit) || Math.abs(day - bestDay) <= ALT_EXCLUDE_DAYS) {
+  for (let i = 1; i < profitCurve.length - 1; i++) {
+    const { day, profit } = profitCurve[i];
+    if (!Number.isFinite(profit) || day <= bestDay) {
+      continue;
+    }
+    const prev = profitCurve[i - 1].profit;
+    const next = profitCurve[i + 1].profit;
+    if (!Number.isFinite(prev) || !Number.isFinite(next)) {
+      continue;
+    }
+    if (profit < prev || profit < next) {
       continue;
     }
     if (profit > altProfit) {
