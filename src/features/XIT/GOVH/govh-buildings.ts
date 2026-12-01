@@ -1,6 +1,6 @@
 // XIT GOVH →「基建建造」标签页的固化数据与成本公式。
 //
-// 系数一次性查阅 oogcapitalmanagement.com/infrastructure-calc 后固化到本仓库，
+// 系数一次性查阅外部基建计算器后固化到本仓库，
 // 运行时零外部请求（与 GOVH 主面板同一红线）：
 //   · 行星项目（Planetary Administration Center / Chamber of Global Commerce /
 //     Shipyard / Local Market）是**一次性建造**，材料固定；

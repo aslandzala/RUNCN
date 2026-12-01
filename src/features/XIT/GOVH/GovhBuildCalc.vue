@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// XIT GOVH「基建建造」页：按 oog 的 infra-calc 口径，从 0 级起算行星项目 +
+// XIT GOVH「基建建造」页：从 0 级起算行星项目 +
 // 基础设施建筑 + 仓库升级所需的全部物料，联动本地订单簿报价与 XIT CBUY 采购。
 // 系数与公式固化在 govh-buildings.ts，运行时零外部请求。
 
