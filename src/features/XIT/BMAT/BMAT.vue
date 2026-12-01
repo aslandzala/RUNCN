@@ -11,6 +11,7 @@ import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { fixed0, fixed2 } from '@src/utils/format';
 import { userData } from '@src/store/user-data';
 import { getTileState } from '@src/store/user-data-tiles';
+import { useXitParameters } from '@src/hooks/use-xit-parameters';
 import { getWarehouseName } from '@src/features/XIT/CART/cart-utils';
 import { configurableValue } from '@src/features/XIT/ACT/shared-types';
 import { loadFioBuildings, fioBuildingsStore } from '@src/features/XIT/PLAN/fio-buildings';
@@ -38,6 +39,11 @@ const planOptions = computed(() =>
 );
 
 const selectedPlanId = ref('');
+// 命令参数：XIT BMAT <星球编码>。与 XIT BURN → XIT CBUY 一样走命令行传参，
+// 窗口复用时换参数也能重新选中对应星球的计划。
+const parameters = useXitParameters();
+const planetParam = computed(() => (parameters[0] ?? '').trim().toUpperCase());
+
 // 从 JH「购买表」按钮跳转时带过来的计划 id（tile-state key 即时传递）。
 const pendingPlanId = (() => {
   const ws = getTileState<{ planId?: string }>('bmat-plan-id');
@@ -48,6 +54,14 @@ const pendingPlanId = (() => {
   return id ?? '';
 })();
 
+/** 该星球最近保存的计划（plans 已按 savedAt 倒序）。 */
+function latestPlanForPlanet(planet: string): string {
+  if (planet === '') {
+    return '';
+  }
+  return plans.value.find(p => (p.planet ?? '').trim().toUpperCase() === planet)?.id ?? '';
+}
+
 const selectedTickers = ref<Set<string>>(new Set());
 watch(
   plans,
@@ -56,11 +70,22 @@ watch(
       return;
     }
     if (!list.some(p => p.id === selectedPlanId.value)) {
-      selectedPlanId.value = list.some(p => p.id === pendingPlanId) ? pendingPlanId : list[0].id;
+      const preferred =
+        (list.some(p => p.id === pendingPlanId) ? pendingPlanId : '') ||
+        latestPlanForPlanet(planetParam.value);
+      selectedPlanId.value = preferred !== '' ? preferred : list[0].id;
     }
   },
   { immediate: true },
 );
+
+// 窗口复用、命令行参数换成另一颗星球时，跟着切到那颗星球的计划。
+watch(planetParam, planet => {
+  const id = latestPlanForPlanet(planet);
+  if (id !== '') {
+    selectedPlanId.value = id;
+  }
+});
 
 const selectedPlan = computed(() => plans.value.find(p => p.id === selectedPlanId.value));
 

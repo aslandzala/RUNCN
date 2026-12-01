@@ -12,13 +12,7 @@ import TextInput from '@src/components/forms/TextInput.vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { getMaterialName } from '@src/infrastructure/prun-ui/i18n';
-import {
-  ensureSitesLoaded,
-  hasBase,
-  latestPlanFor,
-  openPlanet,
-} from '@src/features/XIT/PLAN/open-plan';
-import { getTileState } from '@src/store/user-data-tiles';
+import { ensureSitesLoaded, hasBase, openPlanet } from '@src/features/XIT/PLAN/open-plan';
 import {
   COGC_PROGRAM_CODES,
   type PlanetDetail,
@@ -682,14 +676,9 @@ function openCommand(command: string) {
   showBuffer(`XIT ${command}`);
 }
 
-// 「建材」按钮：该星球存过方案就把方案 id 传给 BMAT 预选，省掉进去再挑一次。
+// 「建材」按钮：与 XIT BURN → XIT CBUY 一样用命令行传星球，BMAT 自己选中该星球的计划。
 function openBmat(planet: SearchPlanet) {
-  const plan = latestPlanFor(planet.id);
-  if (plan !== undefined) {
-    const ws = getTileState<{ planId?: string }>('bmat-plan-id');
-    ws.planId = plan.id;
-  }
-  showBuffer('XIT BMAT');
+  showBuffer(`XIT BMAT ${planet.id}`);
 }
 
 /** 五个劳动力类型的失业人数：没读到该星球时返回 undefined。 */
@@ -1304,8 +1293,8 @@ function topResources(planet: SearchPlanet) {
 
 /* 星球列两行：上编码、下名称；这一列吸收窗口多出来的宽度，避免表尾出现空白列。 */
 .table .planetCol {
-  width: 23%;
-  min-width: 88px;
+  width: 12%;
+  min-width: 96px;
 }
 
 .table td.planetCell {
@@ -1369,12 +1358,12 @@ function topResources(planet: SearchPlanet) {
 
 /* 失业列占 18%，五组网格平分后每组比原来略宽，数字不再贴边。 */
 .table .wfCol {
-  width: 18%;
+  width: 22%;
 }
 
 /* 资源列 15%：940px 窗口下约 141px，和原来的 140px 基本一致。 */
 .table .resCol {
-  width: 15%;
+  width: 16%;
 }
 
 /* COGC 列两行：上行项目名，下行行星项目标签（COGC / LM / WAR / ADM / SHY）。 */
@@ -1425,7 +1414,7 @@ function topResources(planet: SearchPlanet) {
 /* 保留完整项目名（农业 / 化工 / 土木…），靠窄列 + 自动换行压缩宽度。
    中间的点不加空格；列固定 48px（内容区≈36px，够放两/三个汉字），多项在单元格内折行。 */
 .table .cogcCol {
-  width: 15%;
+  width: 18%;
   min-width: 120px;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -1478,7 +1467,7 @@ function topResources(planet: SearchPlanet) {
 
 /* 操作列固定 96px，不再吸收剩余宽度（否则右侧会多出一块空白）。 */
 .table .actCol {
-  width: 13%;
+  width: 16%;
   min-width: 96px;
 }
 
