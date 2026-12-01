@@ -7,6 +7,7 @@
 // （有 → 直接打开那份方案），都没有才带编码开一张空白方案。建材 / 产业 / 方案列表
 // 也从这里一键进入，省掉「记住编码再敲命令」这一步。
 import PrunButton from '@src/components/PrunButton.vue';
+import ColoredIcon from '@src/components/ColoredIcon.vue';
 import TextInput from '@src/components/forms/TextInput.vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
@@ -356,6 +357,28 @@ const activeFilterCount = computed(() => {
   return n;
 });
 
+/**
+ * 游戏里的「肥沃度」按农业效率显示：1 + fertility × 10/33，和 IND 的肥力加成同口径。
+ * 索引里的原始系数是 0~1（PG-899b 为 0.4018），直接乘 100 会显示成 40%，对不上游戏里的 112%。
+ */
+function fertilityPercent(planet: SearchPlanet): number | undefined {
+  if (planet.fertility < 0) {
+    return undefined;
+  }
+  return (1 + (planet.fertility * 10) / 33) * 100;
+}
+
+function fertilityText(planet: SearchPlanet): string {
+  const percent = fertilityPercent(planet);
+  return percent === undefined ? '—' : `${Math.round(percent)}%`;
+}
+
+/** 物料中文名，给小卡片做 title。 */
+function materialName(ticker: string): string {
+  const material = materialsStore.getByTicker(ticker);
+  return material ? (getMaterialName(material) ?? ticker) : ticker;
+}
+
 /** 勾了「含自然资源」时判断星球上是否真有该资源（按满配日产 > 0 判定）。 */
 function dailyOf(planet: SearchPlanet, ticker: string): number {
   const hit = planet.resources.find(r => r.ticker === ticker);
@@ -381,8 +404,11 @@ const matched = computed<SearchPlanet[]>(() => {
     if (surfaceMode.value === 'gas' && p.surface) {
       return false;
     }
-    if (fert !== undefined && p.fertility * 100 < fert) {
-      return false;
+    if (fert !== undefined) {
+      const percent = fertilityPercent(p);
+      if (percent === undefined || percent < fert) {
+        return false;
+      }
     }
     if (plots !== undefined && freePlots(p) < plots) {
       return false;
@@ -696,7 +722,7 @@ function topResources(planet: SearchPlanet) {
             :class="$style.number"
             type="number"
             min="0"
-            max="40"
+            max="300"
             placeholder="%" />
         </label>
         <label :class="$style.field">
@@ -886,16 +912,16 @@ function topResources(planet: SearchPlanet) {
       <table :class="$style.table">
         <thead>
           <tr>
-            <th :class="$style.center">星球</th>
+            <th :class="[$style.center, $style.planetCol]">星球</th>
             <th :class="$style.typeCol">类型</th>
             <th :class="[$style.num, $style.fertCol]">肥沃</th>
             <th :class="[$style.cogcCol, $style.center]">COGC</th>
             <th :class="$style.center">失业人数</th>
             <th :class="[$style.plotsCol, $style.center]">空地</th>
             <th :class="$style.center">
-              资源丰度<span v-if="detailsLoading" :class="$style.loadingHint">…</span>
+              资源开采效率<span v-if="detailsLoading" :class="$style.loadingHint">…</span>
             </th>
-            <th>操作</th>
+            <th :class="[$style.center, $style.actCol]">操作</th>
           </tr>
         </thead>
         <tbody>
@@ -907,21 +933,20 @@ function topResources(planet: SearchPlanet) {
             <td :class="$style.planetCell" @click.stop="openPlanetInfo(planet)">
               <span :class="$style.planetCodeRow">
                 <strong>{{ planet.id }}</strong>
-                <span v-if="hasBase(planet.id)" :class="$style.baseTag">基地</span>
+                <span v-if="hasBase(planet.id)" :class="$style.baseTag">已建</span>
               </span>
               <span :class="$style.planetName">{{ planet.name }}</span>
             </td>
-            <td :class="$style.typeCell" @click.stop="openPlanetInfo(planet)">
+            <td :class="$style.typeCell" @click.stop>
               <span :class="$style.surface">{{ planet.surface ? '岩质' : '气态' }}</span>
             </td>
-            <td :class="[$style.num, $style.fertCol]" @click.stop="openPlanetInfo(planet)">
-              {{ planet.fertility >= 0 ? `${Math.round(planet.fertility * 100)}%` : '—' }}
+            <td :class="[$style.num, $style.fertCol]" @click.stop>
+              {{ fertilityText(planet) }}
             </td>
-            <td
-              :class="[$style.cogcCol, $style.cogcCell]"
-              :title="planet.cogcPrograms.map(programLabel).join(' · ')"
-              @click.stop="openCogc(planet)">
-              <span :class="$style.cogcName">
+            <td :class="[$style.cogcCol, $style.cogcCell]" @click.stop="openCogc(planet)">
+              <span
+                :class="$style.cogcName"
+                :title="planet.cogcPrograms.map(programLabel).join(' · ')">
                 <template v-if="planet.cogcPrograms.length > 0">
                   {{ planet.cogcPrograms.map(programLabel).join('·') }}
                 </template>
@@ -946,15 +971,17 @@ function topResources(planet: SearchPlanet) {
               </div>
               <span v-else :class="$style.muted">—</span>
             </td>
-            <td
-              :class="[$style.num, $style.plotsCol, $style.plotsCell]"
-              @click.stop="openPlanetInfo(planet)">
+            <td :class="[$style.num, $style.plotsCol, $style.plotsCell]" @click.stop>
               {{ freePlots(planet) }}
             </td>
-            <td :class="$style.resCell">
+            <td :class="$style.resCell" @click.stop>
               <div :class="$style.resGrid">
                 <span v-for="res in topResources(planet)" :key="res.ticker" :class="$style.resSlot">
-                  {{ res.ticker }} <b>{{ factorText(planet, res.ticker) }}</b>
+                  <ColoredIcon
+                    :label="res.ticker"
+                    :title="materialName(res.ticker)"
+                    size="inline" />
+                  <b>{{ factorText(planet, res.ticker) }}</b>
                 </span>
               </div>
             </td>
@@ -1254,11 +1281,16 @@ function topResources(planet: SearchPlanet) {
   background: rgba(90, 110, 128, 0.1);
 }
 
-/* 星球列两行：上编码、下名称；固定窄列，长名字自行省略。 */
-.table td.planetCell {
-  width: 88px;
+/* 星球列两行：上编码、下名称；这一列吸收窗口多出来的宽度，避免表尾出现空白列。 */
+.table .planetCol {
+  width: auto;
   min-width: 88px;
-  max-width: 88px;
+}
+
+.table td.planetCell {
+  width: auto;
+  min-width: 88px;
+  max-width: none;
   white-space: normal;
   overflow: visible;
   text-overflow: clip;
@@ -1403,9 +1435,11 @@ function topResources(planet: SearchPlanet) {
 }
 
 .resSlot {
+  display: flex;
+  align-items: center;
+  gap: 2px;
   width: 62px;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -1414,6 +1448,13 @@ function topResources(planet: SearchPlanet) {
 .resSlot b {
   color: inherit;
   font-weight: 600;
+}
+
+/* 操作列固定 96px，不再吸收剩余宽度（否则右侧会多出一块空白）。 */
+.table .actCol {
+  width: 96px;
+  min-width: 96px;
+  max-width: 96px;
 }
 
 /* 操作按钮 2×2：两行、每行两个，整列宽度固定。 */
