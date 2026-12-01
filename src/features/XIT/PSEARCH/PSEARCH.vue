@@ -1435,7 +1435,8 @@ function topResources(planet: SearchPlanet) {
 .resGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 4px;
+  /* 上下两行留 3px，物料卡片不再贴在一起；列间距保持 4px。 */
+  gap: 3px 4px;
 }
 
 .resSlot {
