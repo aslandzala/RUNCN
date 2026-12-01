@@ -171,6 +171,13 @@ function typeStatus(type: RepairBoardType) {
 
 // 「最优」那一列的数字是怎么来的：最优间隔 / 亏损兜底 / 固定天数。文案较长，气泡
 // 必须换行（maxWidth），否则一行横跨整个磁贴还会被窗口边缘裁掉。
+/** 在提示末尾补一句次优点：错过最优后按它显示剩余天数。 */
+function withAlt(hint: string, altDay?: number) {
+  return altDay === undefined
+    ? hint
+    : `${hint}；次优 ${fixed0(altDay)} 天（整条利润曲线第二高的日点）`;
+}
+
 function baseTargetHint(base: RepairBoardBase): string {
   if (base.targetPending) {
     return '价格 / 生产数据还没就绪，最优间隔稍后自动重算';
@@ -180,7 +187,10 @@ function baseTargetHint(base: RepairBoardBase): string {
   }
   if (base.targetIsOptimal) {
     const ticker = base.targetTicker === undefined ? '' : `（${base.targetTicker}）`;
-    return `最早到期类型${ticker}的自有最优间隔；整站一次修的间隔见右侧明细「整站目标」`;
+    return withAlt(
+      `最早到期类型${ticker}的自有最优间隔；整站一次修的间隔见右侧明细「整站目标」`,
+      base.types.find(x => x.ticker === base.targetTicker)?.altTargetDay,
+    );
   }
   return '设置里的固定天数';
 }
@@ -193,7 +203,7 @@ function typeTargetHint(type: RepairBoardType): string {
     return '该类型建筑净收益 ≤ 0（闲置或亏损型），无经济最优，按保守的 90 天计';
   }
   if (type.targetIsOptimal) {
-    return '按该类型产能收益与建设成本算出的最优间隔';
+    return withAlt('按该类型产能收益与建设成本算出的最优间隔', type.altTargetDay);
   }
   return '维修设置里的固定天数';
 }
