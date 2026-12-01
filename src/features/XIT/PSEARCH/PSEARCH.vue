@@ -914,11 +914,11 @@ function topResources(planet: SearchPlanet) {
           <tr>
             <th :class="[$style.center, $style.planetCol]">星球</th>
             <th :class="$style.typeCol">类型</th>
-            <th :class="[$style.num, $style.fertCol]">肥沃</th>
+            <th :class="[$style.center, $style.fertCol]">肥沃</th>
             <th :class="[$style.cogcCol, $style.center]">COGC</th>
-            <th :class="$style.center">失业人数</th>
+            <th :class="[$style.center, $style.wfCol]">失业人数</th>
             <th :class="[$style.plotsCol, $style.center]">空地</th>
-            <th :class="$style.center">
+            <th :class="[$style.center, $style.resCol]">
               资源开采效率<span v-if="detailsLoading" :class="$style.loadingHint">…</span>
             </th>
             <th :class="[$style.center, $style.actCol]">操作</th>
@@ -940,7 +940,7 @@ function topResources(planet: SearchPlanet) {
             <td :class="$style.typeCell" @click.stop>
               <span :class="$style.surface">{{ planet.surface ? '岩质' : '气态' }}</span>
             </td>
-            <td :class="[$style.num, $style.fertCol]" @click.stop>
+            <td :class="[$style.center, $style.fertCol]" @click.stop>
               {{ fertilityText(planet) }}
             </td>
             <td :class="[$style.cogcCol, $style.cogcCell]" @click.stop="openCogc(planet)">
@@ -1242,8 +1242,8 @@ function topResources(planet: SearchPlanet) {
   max-height: 460px;
 }
 
-/* 固定布局 + 100% 宽：表格随窗口伸缩，但各数据列按 th 上的宽度保持紧凑，
-   多出来的宽度全给最后一列（操作），不会被类型 / 肥沃列吃掉。 */
+/* 固定布局 + 百分比列宽（总和 100%）：表格始终铺满窗口，也不会在表尾留空列；
+   星球列占比最大，用来消化宽窗口的空间。 */
 .table {
   width: 100%;
   table-layout: fixed;
@@ -1283,7 +1283,7 @@ function topResources(planet: SearchPlanet) {
 
 /* 星球列两行：上编码、下名称；这一列吸收窗口多出来的宽度，避免表尾出现空白列。 */
 .table .planetCol {
-  width: auto;
+  width: 23%;
   min-width: 88px;
 }
 
@@ -1331,9 +1331,8 @@ function topResources(planet: SearchPlanet) {
 /* 类型列只放地表性质，窄列居中；行星项目挪到 COGC 列第二行。 */
 .table td.typeCell,
 .table th.typeCol {
-  width: 46px;
-  min-width: 46px;
-  max-width: 46px;
+  width: 5%;
+  min-width: 42px;
   text-align: center;
 }
 
@@ -1342,9 +1341,19 @@ function topResources(planet: SearchPlanet) {
 }
 
 .table .fertCol {
-  width: 56px;
-  min-width: 56px;
-  max-width: 56px;
+  width: 6%;
+  min-width: 48px;
+  text-align: center;
+}
+
+/* 失业列占 18%，五组网格平分后每组比原来略宽，数字不再贴边。 */
+.table .wfCol {
+  width: 18%;
+}
+
+/* 资源列 15%：940px 窗口下约 141px，和原来的 140px 基本一致。 */
+.table .resCol {
+  width: 15%;
 }
 
 /* COGC 列两行：上行项目名，下行行星项目标签（COGC / LM / WAR / ADM / SHY）。 */
@@ -1379,9 +1388,8 @@ function topResources(planet: SearchPlanet) {
 }
 
 .table .plotsCol {
-  width: 48px;
-  min-width: 48px;
-  max-width: 48px;
+  width: 5%;
+  min-width: 42px;
 }
 
 .table td.plotsCell {
@@ -1396,9 +1404,8 @@ function topResources(planet: SearchPlanet) {
 /* 保留完整项目名（农业 / 化工 / 土木…），靠窄列 + 自动换行压缩宽度。
    中间的点不加空格；列固定 48px（内容区≈36px，够放两/三个汉字），多项在单元格内折行。 */
 .table .cogcCol {
-  width: 140px;
-  min-width: 140px;
-  max-width: 140px;
+  width: 15%;
+  min-width: 120px;
   white-space: normal;
   overflow-wrap: anywhere;
   word-break: break-all;
@@ -1417,11 +1424,8 @@ function topResources(planet: SearchPlanet) {
   color: rgb(120, 128, 134);
 }
 
-/* 主要资源 2×2：字体缩到 11px 后每格 62px 就够，列宽 62×2 + 4 间隙 + 12 内边距 = 140px。 */
+/* 主要资源 2×2：列宽由 th 的百分比决定，这里只负责让网格正常折行。 */
 .table td.resCell {
-  width: 140px;
-  min-width: 140px;
-  max-width: 140px;
   white-space: normal;
   overflow: visible;
   text-overflow: clip;
@@ -1430,7 +1434,7 @@ function topResources(planet: SearchPlanet) {
 
 .resGrid {
   display: grid;
-  grid-template-columns: repeat(2, 62px);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0 4px;
 }
 
@@ -1438,7 +1442,7 @@ function topResources(planet: SearchPlanet) {
   display: flex;
   align-items: center;
   gap: 2px;
-  width: 62px;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   font-size: 11px;
@@ -1452,9 +1456,8 @@ function topResources(planet: SearchPlanet) {
 
 /* 操作列固定 96px，不再吸收剩余宽度（否则右侧会多出一块空白）。 */
 .table .actCol {
-  width: 96px;
+  width: 13%;
   min-width: 96px;
-  max-width: 96px;
 }
 
 /* 操作按钮 2×2：两行、每行两个，整列宽度固定。 */
@@ -1470,6 +1473,8 @@ function topResources(planet: SearchPlanet) {
 
 .actionGrid {
   display: grid;
+  width: 96px;
+  margin: 0 auto;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1px 2px;
 }
