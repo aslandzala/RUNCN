@@ -9,6 +9,7 @@
 import SectionHeader from '@src/components/SectionHeader.vue';
 import PrunButton from '@src/components/PrunButton.vue';
 import TextInput from '@src/components/forms/TextInput.vue';
+import Tooltip from '@src/components/Tooltip.vue';
 import { showBuffer } from '@src/infrastructure/prun-ui/buffers';
 import { materialsStore } from '@src/infrastructure/prun-api/data/materials';
 import { getMaterialName } from '@src/infrastructure/prun-ui/i18n';
@@ -627,10 +628,13 @@ function topResources(planet: SearchPlanet) {
             <th>类型</th>
             <th :class="$style.num">肥沃</th>
             <th>COGC</th>
-            <th
-              :class="$style.num"
-              data-tooltip="先驱者 · 定居者 · 技工 · 工程师 · 科学家的失业人数">
-              失业人数
+            <th :class="$style.num">
+              <Tooltip
+                position="bottom"
+                :max-width="240"
+                tooltip="先驱者 · 定居者 · 技工 · 工程师 · 科学家的失业人数">
+                失业人数
+              </Tooltip>
             </th>
             <th :class="$style.num">空闲/总地块</th>
             <th>主要资源（满配日产）</th>
