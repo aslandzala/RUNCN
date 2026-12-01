@@ -2,7 +2,7 @@
 // XIT GOVH 政府基建补给助手主面板。
 // 数据全部来自游戏本地：POPR / POPI / POPID 原生窗口 DOM（govh-dom）+ cxobStore
 // 实时订单簿（复用 BPC/BMAT/CBUY 的 bp-utils）+ sitesStore 基地数 + materialsStore
-// 重量体积。零外部请求。求解模型见 govh-model.ts（固化 oog 系数与算法，运行时零网络）。
+// 重量体积。零外部请求。求解模型见 govh-model.ts（固化基建系数与算法，运行时零网络）。
 
 import Header from '@src/components/Header.vue';
 import ActionBar from '@src/components/ActionBar.vue';
