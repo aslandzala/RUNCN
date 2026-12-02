@@ -451,6 +451,33 @@ function rememberStyle(element: HTMLElement) {
   }
 }
 
+// BS 磁贴的标题栏 + 内边距：槽位 297、内容 245 时量得约 52px。磁贴本身仍是
+// height:100%，所以槽位给「内容 scrollHeight + 这个常量」就能刚好贴住内容。
+const BS_TILE_CHROME = 52;
+
+/**
+ * BS 槽按内容实际高度收紧，多余空间还给 INV / BURN。
+ * 磁贴内部是绝对定位，槽位高度必须有确定值，所以这里用 inline height 同步，
+ * 而不是让槽位 auto。内容没变化时不重复写，避免每帧触发重排。
+ */
+function syncBsSlotHeight() {
+  const host = bsHost.value;
+  if (!host) {
+    return;
+  }
+  const container = host.querySelector<HTMLElement>("[class*='Site__container___']");
+  if (!container) {
+    return;
+  }
+  const target = Math.ceil(container.scrollHeight + BS_TILE_CHROME);
+  if (target <= 0) {
+    return;
+  }
+  if (Math.abs(host.getBoundingClientRect().height - target) > 2) {
+    host.style.setProperty('height', `${target}px`, 'important');
+  }
+}
+
 function adopt(key: SlotKey, element: HTMLElement) {
   const host = hostOf(key);
   if (!host) {
@@ -798,6 +825,7 @@ function tick() {
   }
   syncDockItems();
   adoptSlots();
+  syncBsSlotHeight();
 }
 
 let timer: ReturnType<typeof setInterval> | undefined;
@@ -909,7 +937,7 @@ defineExpose({ tileIds: () => Array.from(moved.keys()) });
       <FLEET compact-ship />
     </div>
     <div :class="[$style.middle, hasRentedWarehouse && $style.middleWide]">
-      <div ref="bsHost" :class="$style.slot" data-fb-slot="bs" />
+      <div ref="bsHost" :class="[$style.slot, $style.bsSlot]" data-fb-slot="bs" />
       <div
         ref="invHost"
         :class="[$style.slot, $style.mainInvSlot, hasRentedWarehouse && $style.invSlotWide]"
@@ -1029,6 +1057,18 @@ defineExpose({ tileIds: () => Array.from(moved.keys()) });
 }
 
 .slot.mainInvSlot [class*='Tile__tile'] {
+  margin: 0 !important;
+}
+
+/* BS 压缩后内容只有一两百像素：槽位不再参与三槽均分，高度由 syncBsSlotHeight()
+   按内容实际需要设成 inline 高度，空出来的空间自动分给 INV 与 BURN。
+   磁贴仍是 height:100%（原生磁贴内部是绝对定位，改成 auto 会塌成标题栏高度），
+   所以这里只让槽位脱开 flex 均分。 */
+.slot.bsSlot {
+  flex: 0 0 auto;
+}
+
+.slot.bsSlot [class*='Tile__tile'] {
   margin: 0 !important;
 }
 
