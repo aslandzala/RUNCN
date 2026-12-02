@@ -1,6 +1,6 @@
 // XIT GOVH →「基建建造」标签页的固化数据与成本公式。
 //
-// 系数一次性查阅外部基建计算器后固化到本仓库，
+// 系数一次性查阅 oogcapitalmanagement.com/infrastructure-calc 后固化到本仓库，
 // 运行时零外部请求（与 GOVH 主面板同一红线）：
 //   · 行星项目（Planetary Administration Center / Chamber of Global Commerce /
 //     Shipyard / Local Market）是**一次性建造**，材料固定；
@@ -8,7 +8,9 @@
 //     逐级累加；等级 1~10；
 //   · 仓库（Warehouse）每级容量 +500，材料按 baseFactor 数组逐级递增，等级 1~20。
 //
-// 面板口径：建筑与仓库都按「从 0 级建到目标级」计算，不读玩家当前等级。
+// 面板口径：建造页默认按「当前建筑 / 仓库等级 → 目标等级」算增量（起点由 POPI 快照
+// 与 WAR 窗口读回）；只有选择「0 级起」，或调用方没传起点等级时，才算「从 0 级建到
+// 目标级」的全额材料。
 
 /** 仓库每级材料倍数（索引 = 起始等级，累加到目标等级前）。 */
 const WAREHOUSE_FACTOR = [1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10];
@@ -157,11 +159,27 @@ export const SCALABLE_BUILDINGS: readonly ScalableBuilding[] = [
   },
 ];
 
-/** 单级成本：round(基准 × 1.15^(level-1))，从 from+1 级累加到 to 级。 */
+/**
+ * 单级成本：基准 × 1.15^(level-1)，按十进制精确值四舍五入（.5 进位），
+ * 再从 from+1 级逐级累加。
+ *
+ * 不能用 `Math.round(base * Math.pow(1.15, n))`：1.15 在二进制浮点里是无限循环小数，
+ * 该进位的地方会被舍掉。例如 600 × 1.15² 的精确值是 793.5，浮点算出来是
+ * 793.4999999999999，`Math.round` 得 793（少一个物料）。
+ * 这里用有理数：1.15 = 23/20，所以 base × 23^n / 20^n 是精确整数比，
+ * 再按「2×num + den 的一半」做半进位，级别上限 10 时分子最大约 1e15，仍在 2^53 内。
+ */
+function levelCostExact(base: number, exponent: number): number {
+  const num = base * 23 ** exponent;
+  const den = 20 ** exponent;
+  return Math.floor((2 * num + den) / (2 * den));
+}
+
+/** 从 from 级升到 to 级的总成本。 */
 export function levelCost(base: number, from: number, to: number): number {
   let total = 0;
   for (let level = from + 1; level <= to; level++) {
-    total += Math.round(base * Math.pow(1.15, level - 1));
+    total += levelCostExact(base, level - 1);
   }
   return total;
 }
