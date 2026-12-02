@@ -102,7 +102,12 @@ export default defineConfig({
   publicDir: resolve(__dirname, 'public'),
   build: {
     outDir,
-    emptyOutDir: !isDev,
+    // 不要清空 outDir：产物是 preserveModules 拆出来的一千多个模块文件，清空等于一次
+    // 批量删除一千多个文件。本机这套工具链把批量删除转进系统回收站，一天构建二十几次
+    // 就会堆出几万条记录，回收站目录膨胀到几十万项后 Explorer 清空会直接假死。
+    // 不清空的代价只是改名/删除过的旧模块以死文件形式留在 dist（web_accessible 是
+    // 通配符、没有代码引用它们，不会被加载），累计几 MB；需要时手动清一次 dist 即可。
+    emptyOutDir: false,
     sourcemap: isDev ? 'inline' : false,
     minify: false,
     reportCompressedSize: false,
