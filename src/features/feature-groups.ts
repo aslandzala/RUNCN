@@ -41,6 +41,8 @@ const EXPLICIT: Readonly<Record<string, FeatureGroupId>> = {
   'auto-refuel': 'fleet',
   'auto-resize-buffers': 'ui',
   'browser-tab-name': 'ui',
+  // BS 只压布局、不动基地数据：按「界面与外观」归类，避免落到「基地与生产」被当成功能开关。
+  'bs-compact-layout': 'ui',
   'bui-sort-recipes': 'base',
   'clickable-apex-logo': 'ui',
   'exp-expert-eta': 'base',

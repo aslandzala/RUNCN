@@ -20,6 +20,7 @@ import './blu-hidden-blueprints';
 import './browser-tab-name';
 import './bs-base-aliases/bs-base-aliases';
 import './bs-building-list/bs-building-list';
+import './bs-compact-layout';
 import './bs-merge-area-stats';
 import './bs-satisfaction-percentage';
 import './bs-warehouse-button';
