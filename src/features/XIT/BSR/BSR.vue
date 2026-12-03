@@ -1,24 +1,44 @@
 <script setup lang="ts">
 // 基地就近分组：把「两两距离都不超过 N 跳」的基地聚成一组，当作一条航线的候选。
 //
-// 数据来源：跳跃数复用 PSEARCH 的 BFS 距离表（routesStore 全量星图 + 在线网关），
-// 基地与产物读 userData / sitesStore，分组写回 BSN 用的 userData.baseGroups。
+// 跳跃数复用 PSEARCH 的 BFS 距离表（routesStore 全量星图 + 在线网关），
+// 基地与产物读 userData / sitesStore，分组读写 BSN 用的 userData.baseGroups。
 //
 // 聚类用「全连接」口径而不是连通分量：组内任意两座基地都必须 ≤ 阈值。
-// 否则 A-B 3 跳、B-C 3 跳会把 A、C 并进同一组，而它们实际相隔 6 跳，跑一条航线并不顺。
-import { computed, ref } from 'vue';
+// 否则 A-B 3 跳、B-C 3 跳会把相隔 6 跳的 A、C 并进同一组，跑一条航线并不顺。
+//
+// 页面上半部是「建议组合」——只拿还没分组的基地算，命名后写入即成为正式分组；
+// 下半部是「已有分组」——直接读 userData.baseGroups，可重命名、并入别的组、逐基地移出。
+import { computed, ref, watch } from 'vue';
 import SectionHeader from '@src/components/SectionHeader.vue';
 import Tooltip from '@src/components/Tooltip.vue';
 import { getEntityNameFromAddress } from '@src/infrastructure/prun-api/data/addresses';
 import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
+import { routesStore } from '@src/infrastructure/fio/routes';
 import { userData } from '@src/store/user-data';
 import { setBaseGroups } from '@src/core/base-groups';
 import { jumpsFor, jumpsToSystem, systemOfPlanet, type Jumps } from '../PSEARCH/psearch-jumps';
 
-/** 同一条航线允许的最大跳数：组内任意两座基地都不超过它。 */
-const LIMIT = 3;
-
+const DEFAULT_LIMIT = 3;
+const LIMIT_KEY = 'rp-bsr-jump-limit';
 const CX_CODES = ['AI1', 'CI1', 'IC1', 'NC1'] as const;
+
+function loadLimit(): number {
+  const raw = Number(localStorage.getItem(LIMIT_KEY));
+  return Number.isFinite(raw) && raw >= 1 && raw <= 8 ? raw : DEFAULT_LIMIT;
+}
+
+/** 同一条航线允许的最大跳数：组内任意两座基地都不超过它。 */
+const limit = ref(loadLimit());
+watch(limit, value => {
+  const rounded = Math.round(value);
+  const next = Math.min(8, Math.max(1, Number.isFinite(rounded) ? rounded : DEFAULT_LIMIT));
+  if (next !== value) {
+    limit.value = next;
+    return;
+  }
+  localStorage.setItem(LIMIT_KEY, String(next));
+});
 
 interface BaseEntry {
   siteId: string;
@@ -34,6 +54,13 @@ interface BaseEntry {
 interface Cluster {
   bases: BaseEntry[];
   maxJumps: number;
+}
+
+interface NamedGroup {
+  name: string;
+  bases: BaseEntry[];
+  maxJumps: number | undefined;
+  over: boolean;
 }
 
 const bases = computed<BaseEntry[]>(() => {
@@ -71,21 +98,47 @@ const bases = computed<BaseEntry[]>(() => {
   return out;
 });
 
-const clustering = computed<{ groups: Cluster[]; singles: BaseEntry[] }>(() => {
-  const list = bases.value;
-  // 一次计算内共用距离表，避免同一对星球反复做 BFS。
-  const matrix = new Map<string, number | undefined>();
-  const distance = (a: BaseEntry, b: BaseEntry): number | undefined => {
-    if (a.system === b.system) {
-      return 0;
-    }
-    const key = a.system < b.system ? `${a.system}|${b.system}` : `${b.system}|${a.system}`;
-    if (!matrix.has(key)) {
-      matrix.set(key, jumpsToSystem(a.naturalId, b.system));
-    }
-    return matrix.get(key);
-  };
+// 星系间距离是纯函数结果，按星图版本整体失效，省得每处调用各建一张 BFS 表。
+let distanceVersion = -1;
+const distanceCache = new Map<string, number | undefined>();
 
+function distance(a: BaseEntry, b: BaseEntry): number | undefined {
+  if (a.system === b.system) {
+    return 0;
+  }
+  if (distanceVersion !== routesStore.version) {
+    distanceCache.clear();
+    distanceVersion = routesStore.version;
+  }
+  const key = a.system < b.system ? `${a.system}|${b.system}` : `${b.system}|${a.system}`;
+  if (!distanceCache.has(key)) {
+    distanceCache.set(key, jumpsToSystem(a.naturalId, b.system));
+  }
+  return distanceCache.get(key);
+}
+
+/** 组内最远的一对跳数；有取不到距离的成员时返回 undefined。 */
+function maxPairwise(list: BaseEntry[]): number | undefined {
+  let max = 0;
+  for (let i = 0; i < list.length; i++) {
+    for (let j = i + 1; j < list.length; j++) {
+      const dist = distance(list[i], list[j]);
+      if (dist === undefined) {
+        return undefined;
+      }
+      if (dist > max) {
+        max = dist;
+      }
+    }
+  }
+  return max;
+}
+
+/**
+ * 全连接贪心聚类：新成员必须与组内每一座都在阈值内；同样合格时选更紧的那组。
+ * 传入列表的顺序决定结果，所以 bases 已按别名排序。
+ */
+function cluster(list: BaseEntry[], threshold: number): Cluster[] {
   const groups: Cluster[] = [];
   for (const base of list) {
     let target: Cluster | undefined;
@@ -103,8 +156,7 @@ const clustering = computed<{ groups: Cluster[]; singles: BaseEntry[] }>(() => {
           max = dist;
         }
       }
-      // 全连接：新成员与组内每一座都要在阈值内；同样合格时选「更紧」的那组。
-      if (usable && max <= LIMIT && max < targetMax) {
+      if (usable && max <= threshold && max < targetMax) {
         target = group;
         targetMax = max;
       }
@@ -116,16 +168,129 @@ const clustering = computed<{ groups: Cluster[]; singles: BaseEntry[] }>(() => {
       groups.push({ bases: [base], maxJumps: 0 });
     }
   }
+  return groups;
+}
 
-  return {
-    groups: groups.filter(x => x.bases.length > 1),
-    singles: groups.filter(x => x.bases.length === 1).flatMap(x => x.bases),
-  };
+/** 已有分组：按 userData.baseGroups 聚合，并校验组内是否真的在阈值内。 */
+const namedGroups = computed<NamedGroup[]>(() => {
+  const map = new Map<string, BaseEntry[]>();
+  for (const base of bases.value) {
+    for (const name of base.groups) {
+      const key = name.toLowerCase();
+      const list = map.get(key);
+      if (list) {
+        list.push(base);
+      } else {
+        map.set(key, [base]);
+      }
+    }
+  }
+  const out: NamedGroup[] = [];
+  for (const [key, list] of map) {
+    const maxJumps = maxPairwise(list);
+    out.push({
+      name: list[0].groups.find(x => x.toLowerCase() === key) ?? key,
+      bases: list,
+      maxJumps,
+      over: maxJumps === undefined || maxJumps > limit.value,
+    });
+  }
+  out.sort((a, b) => {
+    const diff = b.bases.length - a.bases.length;
+    return diff !== 0 ? diff : a.name.localeCompare(b.name);
+  });
+  return out;
 });
 
-const clusters = computed(() => clustering.value.groups);
-const singles = computed(() => clustering.value.singles);
-const applied = ref<number[]>([]);
+/** 还没进任何分组的基地才参与「建议组合」。 */
+const ungrouped = computed(() => bases.value.filter(x => x.groups.length === 0));
+
+const clustered = computed(() => cluster(ungrouped.value, limit.value));
+const suggestions = computed(() => clustered.value.filter(x => x.bases.length > 1));
+const singles = computed(() =>
+  clustered.value.filter(x => x.bases.length === 1).flatMap(x => x.bases),
+);
+
+const nameDrafts = ref<Record<string, string>>({});
+
+function nameDraftFor(index: number): string {
+  return nameDrafts.value[String(index)] ?? `R${index + 1}`;
+}
+
+function setNameDraft(index: number, value: string) {
+  nameDrafts.value = { ...nameDrafts.value, [String(index)]: value };
+}
+
+/** 把某组基地写成新的分组名：追加到这些基地的分组里，不动它们已有的其它分组。 */
+function applyCluster(list: BaseEntry[], name: string) {
+  const tag = name.trim();
+  if (tag === '') {
+    return;
+  }
+  for (const base of list) {
+    if (base.groups.some(x => x.toLowerCase() === tag.toLowerCase())) {
+      continue;
+    }
+    setBaseGroups(base.siteId, [...base.groups, tag]);
+  }
+}
+
+/** 把 base 加进某个已有分组。 */
+function addToGroup(base: BaseEntry, name: string) {
+  if (name === '') {
+    return;
+  }
+  if (base.groups.some(x => x.toLowerCase() === name.toLowerCase())) {
+    return;
+  }
+  setBaseGroups(base.siteId, [...base.groups, name]);
+}
+
+/** 把 base 从某个分组里移出（它的其它分组保留）。 */
+function removeFromGroup(base: BaseEntry, name: string) {
+  setBaseGroups(
+    base.siteId,
+    base.groups.filter(x => x.toLowerCase() !== name.toLowerCase()),
+  );
+}
+
+/** 重命名 / 并入：把 from 这个名字整体换成 to（同一个基地上会去重）。 */
+function rewriteGroup(from: string, to: string) {
+  const tag = to.trim();
+  if (tag === '' || tag.toLowerCase() === from.toLowerCase()) {
+    return;
+  }
+  for (const base of bases.value) {
+    if (!base.groups.some(x => x.toLowerCase() === from.toLowerCase())) {
+      continue;
+    }
+    setBaseGroups(
+      base.siteId,
+      base.groups.map(x => (x.toLowerCase() === from.toLowerCase() ? tag : x)),
+    );
+  }
+}
+
+const renameDrafts = ref<Record<string, string>>({});
+
+function renameDraftFor(name: string): string {
+  return renameDrafts.value[name] ?? '';
+}
+
+function setRenameDraft(name: string, value: string) {
+  renameDrafts.value = { ...renameDrafts.value, [name]: value };
+}
+
+function commitRename(name: string) {
+  const next = (renameDrafts.value[name] ?? '').trim();
+  if (next === '') {
+    return;
+  }
+  rewriteGroup(name, next);
+  const copy = { ...renameDrafts.value };
+  delete copy[name];
+  renameDrafts.value = copy;
+}
 
 /** 组内到交易所最近的那一个，用来提示这条航线更适合卖给谁。 */
 function bestJump(base: BaseEntry): number | undefined {
@@ -139,76 +304,80 @@ function jumpOf(base: BaseEntry, code: (typeof CX_CODES)[number]): number | unde
   return base.jumps?.[code];
 }
 
-/** 把组号追加进 BSN 的分组标签：只加不清，手写的分组保持原样。 */
-function applyCluster(cluster: Cluster, index: number) {
-  const tag = `R${index + 1}`;
-  for (const base of cluster.bases) {
-    const current = userData.baseGroups[base.siteId] ?? [];
-    if (current.some(x => x.toLowerCase() === tag.toLowerCase())) {
-      continue;
-    }
-    setBaseGroups(base.siteId, [...current, tag]);
-  }
-  if (!applied.value.includes(index)) {
-    applied.value = [...applied.value, index];
-  }
+function onPickGroup(base: BaseEntry, event: Event) {
+  const select = event.target as HTMLSelectElement;
+  addToGroup(base, select.value);
+  select.value = '';
 }
 
-function applyAll() {
-  for (const [index, cluster] of clusters.value.entries()) {
-    applyCluster(cluster, index);
-  }
+function onMergeGroup(from: string, event: Event) {
+  const select = event.target as HTMLSelectElement;
+  rewriteGroup(from, select.value);
+  select.value = '';
 }
 
+const limitHint = '同一条航线允许的最大跳数：组内任意两座基地都不超过它。改完立即重算。';
 const jumpHint =
   '跳数取自星图（天然连接 + 在线网关）的最短路径。四个数字分别到 AI1 / CI1 / IC1 / NC1，加粗那个是最近的交易所。';
 const writeHint =
-  '把组号（R1、R2…）追加到对应基地的分组标签里，XIT BSN 能看到；不会删除或覆盖你手工填的分组。';
+  '写进基地的分组标签（XIT BSN 里能看到），只追加、不删除你已有的分组；FLEET 的产业链环线按分组载入基地。';
 </script>
 
 <template>
   <SectionHeader>基地就近分组</SectionHeader>
   <div :class="$style.toolbar">
     <span :class="$style.badge">基地 {{ bases.length }}</span>
-    <span :class="$style.badge">成组 {{ clusters.length }}</span>
-    <span :class="$style.badge">落单 {{ singles.length }}</span>
-    <span :class="$style.badge">≤ {{ LIMIT }} 跳</span>
-    <span :class="$style.spacer" />
-    <button
-      v-if="clusters.length > 0"
-      type="button"
-      :class="$style.applyButton"
-      :disabled="applied.length >= clusters.length"
-      @click="applyAll">
-      {{ applied.length >= clusters.length ? '已全部写入' : '全部写为分组' }}
-    </button>
+    <span :class="$style.badge">已分组 {{ bases.length - ungrouped.length }}</span>
+    <span :class="$style.badge">未分组 {{ ungrouped.length }}</span>
+    <label :class="$style.limit">
+      ≤
+      <input
+        v-model.number="limit"
+        type="number"
+        min="1"
+        max="8"
+        step="1"
+        :class="$style.limitInput" />
+      跳
+      <Tooltip position="bottom" :max-width="300" :tooltip="limitHint" />
+    </label>
   </div>
+
+  <SectionHeader>建议组合</SectionHeader>
   <div :class="$style.hint">
-    同一组内的基地两两不超过 {{ LIMIT }} 跳，适合排在同一条航线上。
+    只拿尚未分组的基地算：组内两两不超过 {{ limit }} 跳。给个名字写进去，就成了正式分组。
     <Tooltip position="bottom" :max-width="300" :tooltip="writeHint" />
   </div>
 
-  <div v-for="(cluster, index) in clusters" :key="index" :class="$style.card">
+  <div v-for="(group, index) in suggestions" :key="`s${index}`" :class="$style.card">
     <div :class="$style.cardHead">
       <span :class="$style.cardTitle">
-        组 {{ index + 1 }} · {{ cluster.bases.length }} 个基地 · 组内最远 {{ cluster.maxJumps }} 跳
+        建议 {{ index + 1 }} · {{ group.bases.length }} 个基地 · 最远 {{ group.maxJumps }} 跳
       </span>
+      <input
+        :value="nameDraftFor(index)"
+        :class="$style.nameInput"
+        type="text"
+        autocomplete="off"
+        spellcheck="false"
+        :aria-label="`建议 ${index + 1} 的分组名`"
+        @input="setNameDraft(index, ($event.target as HTMLInputElement).value)" />
       <button
         type="button"
         :class="$style.applyButton"
-        :disabled="applied.includes(index)"
-        @click="applyCluster(cluster, index)">
-        {{ applied.includes(index) ? `已写入 R${index + 1}` : `写为 R${index + 1}` }}
+        @click="applyCluster(group.bases, nameDraftFor(index))">
+        写入分组
       </button>
     </div>
     <table :class="$style.table">
       <colgroup>
-        <col style="width: 36%" />
         <col style="width: 26%" />
-        <col style="width: 9.5%" />
-        <col style="width: 9.5%" />
-        <col style="width: 9.5%" />
-        <col style="width: 9.5%" />
+        <col style="width: 20%" />
+        <col style="width: 7.5%" />
+        <col style="width: 7.5%" />
+        <col style="width: 7.5%" />
+        <col style="width: 7.5%" />
+        <col style="width: 24%" />
       </colgroup>
       <thead>
         <tr>
@@ -222,10 +391,11 @@ const writeHint =
               :max-width="300"
               :tooltip="jumpHint" />
           </th>
+          <th />
         </tr>
       </thead>
       <tbody>
-        <tr v-for="base in cluster.bases" :key="base.siteId">
+        <tr v-for="base in group.bases" :key="base.siteId">
           <td :class="$style.nameCell">
             <span :class="$style.alias">{{ base.alias || base.planetName }}</span>
             <span :class="$style.naturalId">{{ base.naturalId }}</span>
@@ -242,34 +412,47 @@ const writeHint =
             ]">
             {{ jumpOf(base, code) ?? '–' }}
           </td>
+          <td :class="$style.actions">
+            <select
+              v-if="namedGroups.length > 0"
+              :class="$style.picker"
+              :aria-label="`把 ${base.naturalId} 移入已有分组`"
+              @change="onPickGroup(base, $event)">
+              <option value="">移入已有分组…</option>
+              <option v-for="existing in namedGroups" :key="existing.name" :value="existing.name">
+                {{ existing.name }}
+              </option>
+            </select>
+          </td>
         </tr>
       </tbody>
     </table>
   </div>
 
-  <div v-if="clusters.length === 0" :class="$style.empty">
-    没有两座基地在两两 {{ LIMIT }} 跳以内，按当前星图无法组成航线。
+  <div v-if="suggestions.length === 0" :class="$style.empty">
+    未分组的基地里，没有两座在两两 {{ limit }} 跳以内。
   </div>
 
   <template v-if="singles.length > 0">
-    <SectionHeader>落单基地</SectionHeader>
-    <div :class="$style.hint"
-      >这些基地与其它任何基地都超过 {{ LIMIT }} 跳，单独排一条航线更合适。</div
-    >
+    <div :class="$style.hint">
+      这些未分组基地与其它未分组基地都超过 {{ limit }} 跳，单独排一条航线更合适。
+    </div>
     <table :class="$style.table">
       <colgroup>
-        <col style="width: 36%" />
-        <col style="width: 26%" />
-        <col style="width: 9.5%" />
-        <col style="width: 9.5%" />
-        <col style="width: 9.5%" />
-        <col style="width: 9.5%" />
+        <col style="width: 32%" />
+        <col style="width: 22%" />
+        <col style="width: 7.5%" />
+        <col style="width: 7.5%" />
+        <col style="width: 7.5%" />
+        <col style="width: 7.5%" />
+        <col style="width: 16%" />
       </colgroup>
       <thead>
         <tr>
           <th>基地</th>
           <th>产物</th>
           <th v-for="code in CX_CODES" :key="code" :class="$style.jumpHead">{{ code }}</th>
+          <th />
         </tr>
       </thead>
       <tbody>
@@ -290,10 +473,118 @@ const writeHint =
             ]">
             {{ jumpOf(base, code) ?? '–' }}
           </td>
+          <td :class="$style.actions">
+            <select
+              v-if="namedGroups.length > 0"
+              :class="$style.picker"
+              :aria-label="`把 ${base.naturalId} 移入已有分组`"
+              @change="onPickGroup(base, $event)">
+              <option value="">移入已有分组…</option>
+              <option v-for="existing in namedGroups" :key="existing.name" :value="existing.name">
+                {{ existing.name }}
+              </option>
+            </select>
+          </td>
         </tr>
       </tbody>
     </table>
   </template>
+
+  <SectionHeader>已有分组</SectionHeader>
+  <div :class="$style.hint">
+    直接来自 XIT BSN 的分组标签；「最远」是组内任意两座基地的最大跳数，超过 {{ limit }} 跳会标黄。
+  </div>
+
+  <div
+    v-for="group in namedGroups"
+    :key="group.name"
+    :class="[$style.card, group.over ? $style.cardOver : undefined]">
+    <div :class="$style.cardHead">
+      <span :class="$style.cardTitle">
+        {{ group.name }} · {{ group.bases.length }} 个基地 ·
+        <span :class="group.over ? $style.warn : undefined">
+          最远 {{ group.maxJumps ?? '?' }} 跳{{ group.over ? '（超出阈值）' : '' }}
+        </span>
+      </span>
+      <input
+        :value="renameDraftFor(group.name)"
+        :class="$style.nameInput"
+        type="text"
+        autocomplete="off"
+        spellcheck="false"
+        :placeholder="group.name"
+        :aria-label="`把 ${group.name} 重命名为`"
+        @input="setRenameDraft(group.name, ($event.target as HTMLInputElement).value)"
+        @keyup.enter="commitRename(group.name)" />
+      <button type="button" :class="$style.applyButton" @click="commitRename(group.name)">
+        重命名
+      </button>
+      <select
+        v-if="namedGroups.length > 1"
+        :class="$style.picker"
+        :aria-label="`把 ${group.name} 并入其它分组`"
+        @change="onMergeGroup(group.name, $event)">
+        <option value="">并入…</option>
+        <option
+          v-for="other in namedGroups.filter(x => x.name !== group.name)"
+          :key="other.name"
+          :value="other.name">
+          {{ other.name }}
+        </option>
+      </select>
+    </div>
+    <table :class="$style.table">
+      <colgroup>
+        <col style="width: 28%" />
+        <col style="width: 22%" />
+        <col style="width: 8%" />
+        <col style="width: 8%" />
+        <col style="width: 8%" />
+        <col style="width: 8%" />
+        <col style="width: 18%" />
+      </colgroup>
+      <thead>
+        <tr>
+          <th>基地</th>
+          <th>产物</th>
+          <th v-for="code in CX_CODES" :key="code" :class="$style.jumpHead">{{ code }}</th>
+          <th />
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="base in group.bases" :key="base.siteId">
+          <td :class="$style.nameCell">
+            <span :class="$style.alias">{{ base.alias || base.planetName }}</span>
+            <span :class="$style.naturalId">{{ base.naturalId }}</span>
+          </td>
+          <td :class="$style.products">{{ base.products.join(' ') || '—' }}</td>
+          <td
+            v-for="code in CX_CODES"
+            :key="code"
+            :class="[
+              $style.jump,
+              jumpOf(base, code) !== undefined && jumpOf(base, code) === bestJump(base)
+                ? $style.jumpBest
+                : undefined,
+            ]">
+            {{ jumpOf(base, code) ?? '–' }}
+          </td>
+          <td :class="$style.actions">
+            <button
+              type="button"
+              :class="$style.removeButton"
+              @click="removeFromGroup(base, group.name)">
+              移出
+            </button>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div v-if="namedGroups.length === 0" :class="$style.empty">
+    还没有任何分组。把上面的建议组合命名后写入，或直接在 XIT BSN 里给基地填分组。
+  </div>
 </template>
 
 <style module>
@@ -314,8 +605,18 @@ const writeHint =
   opacity: 0.9;
 }
 
-.spacer {
-  flex: 1 1 auto;
+.limit {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.limitInput {
+  width: 38px;
+  font-size: 11px;
+  text-align: center;
 }
 
 .hint {
@@ -331,10 +632,14 @@ const writeHint =
   overflow: hidden;
 }
 
+.cardOver {
+  border-color: rgba(196, 148, 60, 0.65);
+}
+
 .cardHead {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding: 3px 6px;
   background: var(--rp-skin-surface-alt, rgba(128, 128, 128, 0.12));
 }
@@ -343,9 +648,23 @@ const writeHint =
   flex: 1 1 auto;
   font-size: 12px;
   font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.applyButton {
+.warn {
+  color: #d0a24a;
+}
+
+.nameInput {
+  flex: 0 0 92px;
+  width: 92px;
+  font-size: 11px;
+}
+
+.applyButton,
+.removeButton {
   flex: 0 0 auto;
   font-size: 11px;
   line-height: 16px;
@@ -353,9 +672,9 @@ const writeHint =
   cursor: pointer;
 }
 
-.applyButton:disabled {
-  cursor: default;
-  opacity: 0.55;
+.picker {
+  font-size: 11px;
+  max-width: 108px;
 }
 
 .table {
@@ -405,6 +724,10 @@ const writeHint =
 .jumpBest {
   opacity: 1;
   font-weight: 600;
+}
+
+.actions {
+  text-align: right;
 }
 
 .empty {
