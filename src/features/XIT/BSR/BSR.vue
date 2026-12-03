@@ -331,6 +331,13 @@ function onMergeGroup(from: string, event: Event) {
   select.value = '';
 }
 
+// 三处表格共用一份列宽，否则每张卡各写一套百分比，不同组的列边界就会错开。
+// 全部给百分比且合计正好 100%：留一列 auto 的话，Chrome 会把剩余宽度分一半给
+// 一个看不见的匿名列，表格右侧凭空多出一条空白，产物列也被压成一半宽。
+// 基地 20% + 产物 23% 决定 4 个跳数列的起点，这两列收窄，跳数区整块就往左压；
+// 操作列右对齐，它宽出来的空白落在下拉框左边，比挤在表格最右侧好看。
+const COL_WIDTHS = ['20%', '23%', '6.5%', '6.5%', '6.5%', '6.5%', '31%'] as const;
+
 const limitHint = '同一条航线允许的最大跳数：组内任意两座基地都不超过它。改完立即重算。';
 const jumpHint =
   '跳数取自星图（天然连接 + 在线网关）的最短路径。四个数字分别到 AI1 / CI1 / IC1 / NC1，加粗那个是最近的交易所。';
@@ -386,13 +393,7 @@ const writeHint =
     </div>
     <table :class="$style.table">
       <colgroup>
-        <col style="width: 26%" />
-        <col style="width: 20%" />
-        <col style="width: 7.5%" />
-        <col style="width: 7.5%" />
-        <col style="width: 7.5%" />
-        <col style="width: 7.5%" />
-        <col style="width: 24%" />
+        <col v-for="(w, i) in COL_WIDTHS" :key="i" :style="w ? { width: w } : undefined" />
       </colgroup>
       <thead>
         <tr>
@@ -412,8 +413,10 @@ const writeHint =
       <tbody>
         <tr v-for="base in group.bases" :key="base.siteId">
           <td :class="$style.nameCell">
-            <span :class="$style.alias">{{ base.alias || base.planetName }}</span>
-            <span :class="$style.naturalId">{{ base.naturalId }}</span>
+            <span :class="$style.nameInner">
+              <span :class="$style.alias">{{ base.alias || base.planetName }}</span>
+              <span :class="$style.naturalId">{{ base.naturalId }}</span>
+            </span>
           </td>
           <td :class="$style.products">{{ base.products.join(' ') || '—' }}</td>
           <td
@@ -452,57 +455,55 @@ const writeHint =
     <div :class="$style.hint">
       这些未分组基地与其它未分组基地都超过 {{ limit }} 跳，单独排一条航线更合适。
     </div>
-    <table :class="$style.table">
-      <colgroup>
-        <col style="width: 32%" />
-        <col style="width: 22%" />
-        <col style="width: 7.5%" />
-        <col style="width: 7.5%" />
-        <col style="width: 7.5%" />
-        <col style="width: 7.5%" />
-        <col style="width: 16%" />
-      </colgroup>
-      <thead>
-        <tr>
-          <th>基地</th>
-          <th>产物</th>
-          <th v-for="code in CX_CODES" :key="code" :class="$style.jumpHead">{{ code }}</th>
-          <th />
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="base in singles" :key="base.siteId">
-          <td :class="$style.nameCell">
-            <span :class="$style.alias">{{ base.alias || base.planetName }}</span>
-            <span :class="$style.naturalId">{{ base.naturalId }}</span>
-          </td>
-          <td :class="$style.products">{{ base.products.join(' ') || '—' }}</td>
-          <td
-            v-for="code in CX_CODES"
-            :key="code"
-            :class="[
-              $style.jump,
-              jumpOf(base, code) !== undefined && jumpOf(base, code) === bestJump(base)
-                ? $style.jumpBest
-                : undefined,
-            ]">
-            {{ jumpOf(base, code) ?? '–' }}
-          </td>
-          <td :class="$style.actions">
-            <select
-              v-if="namedGroups.length > 0"
-              :class="$style.picker"
-              :aria-label="`把 ${base.naturalId} 移入已有分组`"
-              @change="onPickGroup(base, $event)">
-              <option value="">移入已有分组…</option>
-              <option v-for="existing in namedGroups" :key="existing.name" :value="existing.name">
-                {{ existing.name }}
-              </option>
-            </select>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+    <div :class="$style.card">
+      <table :class="$style.table">
+        <colgroup>
+          <col v-for="(w, i) in COL_WIDTHS" :key="i" :style="w ? { width: w } : undefined" />
+        </colgroup>
+        <thead>
+          <tr>
+            <th>基地</th>
+            <th>产物</th>
+            <th v-for="code in CX_CODES" :key="code" :class="$style.jumpHead">{{ code }}</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="base in singles" :key="base.siteId">
+            <td :class="$style.nameCell">
+              <span :class="$style.nameInner">
+                <span :class="$style.alias">{{ base.alias || base.planetName }}</span>
+                <span :class="$style.naturalId">{{ base.naturalId }}</span>
+              </span>
+            </td>
+            <td :class="$style.products">{{ base.products.join(' ') || '—' }}</td>
+            <td
+              v-for="code in CX_CODES"
+              :key="code"
+              :class="[
+                $style.jump,
+                jumpOf(base, code) !== undefined && jumpOf(base, code) === bestJump(base)
+                  ? $style.jumpBest
+                  : undefined,
+              ]">
+              {{ jumpOf(base, code) ?? '–' }}
+            </td>
+            <td :class="$style.actions">
+              <select
+                v-if="namedGroups.length > 0"
+                :class="$style.picker"
+                :aria-label="`把 ${base.naturalId} 移入已有分组`"
+                @change="onPickGroup(base, $event)">
+                <option value="">移入已有分组…</option>
+                <option v-for="existing in namedGroups" :key="existing.name" :value="existing.name">
+                  {{ existing.name }}
+                </option>
+              </select>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   </template>
 
   <SectionHeader>已有分组</SectionHeader>
@@ -550,13 +551,7 @@ const writeHint =
     </div>
     <table :class="$style.table">
       <colgroup>
-        <col style="width: 28%" />
-        <col style="width: 22%" />
-        <col style="width: 8%" />
-        <col style="width: 8%" />
-        <col style="width: 8%" />
-        <col style="width: 8%" />
-        <col style="width: 18%" />
+        <col v-for="(w, i) in COL_WIDTHS" :key="i" :style="w ? { width: w } : undefined" />
       </colgroup>
       <thead>
         <tr>
@@ -569,8 +564,10 @@ const writeHint =
       <tbody>
         <tr v-for="base in group.bases" :key="base.siteId">
           <td :class="$style.nameCell">
-            <span :class="$style.alias">{{ base.alias || base.planetName }}</span>
-            <span :class="$style.naturalId">{{ base.naturalId }}</span>
+            <span :class="$style.nameInner">
+              <span :class="$style.alias">{{ base.alias || base.planetName }}</span>
+              <span :class="$style.naturalId">{{ base.naturalId }}</span>
+            </span>
           </td>
           <td :class="$style.products">{{ base.products.join(' ') || '—' }}</td>
           <td
@@ -645,6 +642,9 @@ const writeHint =
   border-radius: 4px;
   margin-bottom: 6px;
   overflow: hidden;
+  /* 收到「标题 + 输入框 + 重命名 + 并入」刚好放下的宽度：
+     窗口再宽也不铺开，卡片头右端的按钮和表格最后一列就能落在同一条竖线上。 */
+  max-width: 490px;
 }
 
 .cardOver {
@@ -660,7 +660,10 @@ const writeHint =
 }
 
 .cardTitle {
+  /* 卡片宽度已经收到刚好放下这一行的程度，所以让它吃掉剩余（通常只有几像素），
+     输入框/重命名/并入就贴住卡片右边，与表格最后一列右边缘对齐。 */
   flex: 1 1 auto;
+  min-width: 0;
   font-size: 12px;
   font-weight: 600;
   overflow: hidden;
@@ -690,6 +693,16 @@ const writeHint =
 .picker {
   font-size: 11px;
   max-width: 108px;
+  /* 别让卡片头挤窄时把它压成一小截。 */
+  flex: 0 0 auto;
+}
+
+/* 表格里那一列按内容收缩（不再撑满列宽），省得框里文字后面拖一大截空白；
+   靠 text-align: right 贴住右边缘，与卡片头的下拉框对齐。 */
+.actions .picker {
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .table {
@@ -707,30 +720,45 @@ const writeHint =
   text-overflow: ellipsis;
 }
 
-.jumpHead {
+/* 下面这几个都得写成 `.table .x`：`.table th, .table td` 的特异性是 (0,1,1)，
+   只写 `.jump` / `.actions`（(0,1,0)）会被它那条 text-align: left 顶掉，
+   之前按钮和下拉框看着“没右对齐”就是这里被吃掉了。 */
+.table .jumpHead {
   text-align: right;
 }
 
 .nameCell {
+  /* 不要在这里写 display:flex：td 一旦不再是 table-cell，Chrome 会补一个匿名列，
+     表格右侧凭空多出一条空白，剩余宽度也被白白分掉一半（产物列只剩 62px）。 */
+  min-width: 0;
+}
+
+.nameInner {
   display: flex;
   align-items: baseline;
   gap: 4px;
+  overflow: hidden;
 }
 
 .alias {
   font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .naturalId {
   opacity: 0.6;
   font-size: 10px;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .products {
   opacity: 0.85;
 }
 
-.jump {
+.table .jump {
   text-align: right;
   font-variant-numeric: tabular-nums;
   opacity: 0.62;
@@ -741,8 +769,10 @@ const writeHint =
   font-weight: 600;
 }
 
-.actions {
+.table .actions {
   text-align: right;
+  /* 右内边距和卡片头的 6px 对齐：移出按钮、移入/并入下拉框的右边缘才能和卡片头那个下拉框重合。 */
+  padding-right: 6px;
 }
 
 .empty {
