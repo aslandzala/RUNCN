@@ -261,16 +261,15 @@ function hasContent(row: BaseRow): boolean {
 // 两列的表头提示。产物列很容易被误解为「已填好」——占位来自 BURN 净产出，其中
 // 还混着中间产品；分组列则是 XIT FLEET 环线的入口，光看列名看不出来。
 const productsHint =
-  '占位值是 XIT BURN 的净产出推测，没写进你的配置——中间产品的净产出也会列进来，' +
-  '所以不一定都是这个基地真正的产物。点进来输入你认可的 ticker（逗号或空格分隔）：' +
-  'XIT FLEET 环线只把这里写下的、且 BURN 里确有净产出的物料当作组内自产，自动装船也按这份清单装。';
+  '该基地自产的物料 ticker，逗号或空格分隔。' +
+  '灰字占位来自 XIT BURN 的净产出推算（含中间产品），未写入配置前仅供参考；' +
+  'XIT FLEET 环线只把此处填写的物料算作组内自产，并据此装船。';
 const groupsHint =
-  'XIT FLEET 的产业链环线按这个分组挑基地：在 FLEET 顶部选中某个分组，同分组的基地会一起进这条环线的' +
-  '补给计算，组内自产的物料优先内部供给、不再外购，航线名也取这个分组名。' +
-  '填分组名（如 CCD），不是产物 ticker；留空就不参与任何环线。';
+  '供应链分组名（如 CCD），逗号或空格分隔，留空表示不参与环线。' +
+  'XIT FLEET 顶部选中某分组后，同组基地一并纳入该环线的补给计算，航线名取分组名。';
 const jumpHint =
-  '跳数取自星图（天然连接 + 在线网关）的最短路径。四个数字分别到 AI1 / CI1 / IC1 / NC1，加粗那个是最近的交易所。';
-const limitHint = '同一条航线允许的最大跳数：组内任意两座基地都不超过它。改完立即重算。';
+  '到 AI1 / CI1 / IC1 / NC1 四个交易所的最短跳数，取自星图（天然连接 + 在线网关）。加粗者为最近交易所。';
+const limitHint = '同一条航线允许的最大跳数：组内任意两座基地都不超过它。修改立即生效。';
 
 // 产物占位文案：BURN 预读产出 (output > 0) 的 ticker。
 // 仅在产品列表未设置时使用，让玩家看见本基地产什么。
@@ -479,15 +478,15 @@ function resetFilters() {
     <!-- 九列：前四列逐基地编辑，中间四列是到各交易所的跳数，最后一列是操作。
          列宽写死百分比，节头行与数据行共用一个 colgroup，边界天生对齐。 -->
     <colgroup>
-      <col style="width: 14%" />
-      <col style="width: 18%" />
-      <col style="width: 11%" />
+      <col style="width: 16%" />
       <col style="width: 20%" />
-      <col style="width: 6%" />
-      <col style="width: 6%" />
-      <col style="width: 6%" />
-      <col style="width: 6%" />
-      <col style="width: 13%" />
+      <col style="width: 12%" />
+      <col style="width: 15%" />
+      <col style="width: 4.5%" />
+      <col style="width: 4.5%" />
+      <col style="width: 4.5%" />
+      <col style="width: 4.5%" />
+      <col style="width: 19%" />
     </colgroup>
     <thead>
       <tr>
@@ -794,6 +793,9 @@ function resetFilters() {
 /* ── 表格：列宽按比例，窄窗先压输入列 ── */
 .table {
   width: 100%;
+  /* 列宽是百分比，窗口再宽各列都会跟着拉长；封顶 780px。
+     再宽就该给跳数、基地这些短内容列撑出空白了，宁可右边留一点。 */
+  max-width: 780px;
   table-layout: fixed;
 }
 
