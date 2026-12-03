@@ -10,11 +10,17 @@ const RATE = /^\d/;
 // 游戏里没有实际流通的货币，矩阵里的行列一并隐藏。
 const UNUSED_CURRENCY = 'ECD';
 const HIDE_ATTR = 'data-rp-fx-unused';
+const SPAN_ATTR = 'data-rp-fx-span';
 const STYLE_ID = 'rp-fx-matrix';
 
 const CSS = `
 html.refined-prun [${HIDE_ATTR}] {
   display: none !important;
+}
+
+/* 隐掉 ECD 那一列后表格比容器窄，右侧会空出一块：让矩阵按容器宽度铺满，各列均分。 */
+html.refined-prun table:has([${HIDE_ATTR}]) {
+  width: 100% !important;
 }
 `;
 
@@ -57,6 +63,49 @@ function hideUnusedCurrencies(table: Element) {
     if (cellCode(row.querySelector('th')) === UNUSED_CURRENCY) {
       row.setAttribute(HIDE_ATTR, '');
     }
+  }
+  fixGroupHeaderSpan(table);
+  fixColumnWidths(table);
+}
+
+/** 表头每个格子的宽度是 React 按列数写死的内联百分比（6 列就是 16.6667%）。
+ *  藏掉一列后总宽只剩 5/6，右侧就空出一块：按可见列数重算百分比。 */
+function fixColumnWidths(table: Element) {
+  const header = [...table.querySelectorAll('thead tr')].at(-1);
+  if (!header) {
+    return;
+  }
+  const cells = [...header.children];
+  const visible = cells.filter(cell => !cell.hasAttribute(HIDE_ATTR));
+  if (visible.length === 0) {
+    return;
+  }
+  const width = `${(100 / visible.length).toFixed(4)}%`;
+  for (const cell of visible) {
+    if ((cell as HTMLElement).style.width !== width) {
+      (cell as HTMLElement).style.width = width;
+    }
+  }
+  for (const cell of cells) {
+    if (cell.hasAttribute(HIDE_ATTR) && (cell as HTMLElement).style.width !== '') {
+      (cell as HTMLElement).style.width = '';
+    }
+  }
+}
+
+/** 顶部「报价」是跨列标题。藏掉一列后它仍然写着原来的列数，表格会多算一列、右侧留白。 */
+function fixGroupHeaderSpan(table: Element) {
+  const header = table.querySelector('thead tr');
+  const span = header?.querySelector('[colspan]');
+  if (!span) {
+    return;
+  }
+  const original = Number(span.getAttribute(SPAN_ATTR) ?? span.getAttribute('colspan'));
+  span.setAttribute(SPAN_ATTR, String(original));
+  const hidden = table.querySelectorAll(`thead [${HIDE_ATTR}]`).length;
+  const next = String(Math.max(1, original - hidden));
+  if (span.getAttribute('colspan') !== next) {
+    span.setAttribute('colspan', next);
   }
 }
 

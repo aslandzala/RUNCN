@@ -118,12 +118,11 @@ function compact(value: number): string {
           <tr>
             <th :class="$style.lotsHeader">手数</th>
             <th :class="$style.priceHeader">价格 {{ quoteCurrency }}</th>
-            <th :class="$style.traderHeader">交易方</th>
           </tr>
         </thead>
         <tbody>
           <tr v-if="isEmpty(offers)">
-            <td :class="C.ForExOrderBook.empty" colSpan="3">暂无卖单</td>
+            <td :class="C.ForExOrderBook.empty" colSpan="2">暂无卖单</td>
           </tr>
           <template v-else>
             <FxOrderRow
@@ -138,14 +137,14 @@ function compact(value: number): string {
         </tbody>
         <tbody>
           <tr>
-            <td colSpan="3" :class="[C.ForExOrderBook.spread, $style.spread]">
+            <td colSpan="2" :class="[C.ForExOrderBook.spread, $style.spread]">
               差价：<span :style="{ color: '#eee' }">{{ spread }}</span>
             </td>
           </tr>
         </tbody>
         <tbody>
           <tr v-if="isEmpty(requests)">
-            <td :class="C.ForExOrderBook.empty" colSpan="3">暂无买单</td>
+            <td :class="C.ForExOrderBook.empty" colSpan="2">暂无买单</td>
           </tr>
           <template v-else>
             <FxOrderRow
@@ -237,10 +236,6 @@ function compact(value: number): string {
 
 .priceHeader {
   text-align: right;
-}
-
-.traderHeader {
-  text-align: left;
 }
 
 .container td {

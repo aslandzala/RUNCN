@@ -13,7 +13,8 @@ type Side = 'buy' | 'sell';
 //   2. 把左下角「发布订单」那一行的原生单方向按钮换成一枚「买入」+ 一枚「卖出」，
 //      直接读左侧已填的手数与限价下单——左侧的数量/总价/费用由游戏自己算，天然联动。
 // 原生页签条隐藏，方向完全由这两枚按钮决定。字段由 tagger.ts 打好的 rp-fxpo-* 类定位。
-const LOTS_INPUT = '.rp-fxpo-lots-field input';
+// 手数框被换成「金额」输入后，原生输入框仍留在 DOM 里当状态载体，选择器要把它单独挑出来。
+const LOTS_INPUT = '.rp-fxpo-lots-field input:not([data-rp-fx-amount])';
 const LIMIT_INPUT: Readonly<Record<Side, string>> = {
   buy: '.rp-fxpo-maximum-price-field input',
   sell: '.rp-fxpo-minimum-price-field input',
@@ -102,6 +103,10 @@ async function fillNative(anchor: Element, side: Side, price: string, lots?: num
       return;
     }
     changeInputValue(lotsInput, String(lots));
+    const form = anchor.querySelector('form');
+    if (form) {
+      setAmountFromLots(form, lots);
+    }
   }
   changeInputValue(limitInput, price);
 }
@@ -158,6 +163,158 @@ const ROW_ORDER: Readonly<Record<string, string>> = {
 
 const HIDDEN_ROWS = new Set(['标准手', '费用']);
 
+const ROLE_ATTR = 'data-rp-fx-role';
+const AMOUNT_ATTR = 'data-rp-fx-amount';
+const NATIVE_LABEL_ATTR = 'data-rp-fx-native';
+
+// 原生这两行是「手数（输入）+ 数量（自动算）」；按手数下单反直觉，改成「金额（输入）+ 手数（自动算）」：
+// 玩家直接填要换多少基准货币，换算成手数交给原生表单（游戏内部就按手数算，允许小数）。
+const ROW_ROLES: Readonly<Record<string, string>> = { 手数: 'amount', 数量: 'lots' };
+const DISPLAY_LABEL: Readonly<Record<string, string>> = { 手数: '金额', 数量: '手数' };
+
+/** 行的原生标签：显示文案会被改写，所以第一次读到就存进属性，之后按属性认行。 */
+function nativeLabel(row: Element): string {
+  const stored = row.getAttribute(NATIVE_LABEL_ATTR);
+  if (stored !== null) {
+    return stored;
+  }
+  const text = (row.querySelector('label > span')?.textContent ?? '').trim();
+  row.setAttribute(NATIVE_LABEL_ATTR, text);
+  return text;
+}
+
+function rowByRole(form: Element, role: string): Element | undefined {
+  return [...form.children].find(row => row.getAttribute(ROLE_ATTR) === role) ?? undefined;
+}
+
+/** 一标准手多少基准货币。原生把它显示在「标准手」行里（如 1,000ICA），读不到就按 1000。 */
+function lotSizeOf(form: Element): number {
+  for (const row of form.children) {
+    if (nativeLabel(row) !== '标准手') {
+      continue;
+    }
+    const text = (row.querySelector("[class*='StaticInput__static']")?.textContent ?? '').replace(
+      /[^\d.]/g,
+      '',
+    );
+    const value = Number(text);
+    if (Number.isFinite(value) && value > 0) {
+      return value;
+    }
+  }
+  return 1000;
+}
+
+/** 手数只允许整数：按原生习惯带千分位（2,500）。 */
+function formatLots(lots: number): string {
+  return Math.max(0, Math.floor(lots)).toLocaleString('en-US');
+}
+
+/** 「数量」行的内容换成手数：原文字号压 0，用伪元素画我们算出来的手数。 */
+function showLots(form: Element, lots: number | undefined) {
+  const value = rowByRole(form, 'lots')?.querySelector("[class*='StaticInput__static']");
+  if (!value) {
+    return;
+  }
+  const text = lots === undefined ? '0' : formatLots(lots);
+  if (value.getAttribute('data-rp-fx-lots') !== text) {
+    value.setAttribute('data-rp-fx-lots', text);
+  }
+}
+
+/** 由手数反填金额（点盘口某档、或表单重建后回填时用）。 */
+function setAmountFromLots(form: Element, lots: number | undefined) {
+  const lotSize = lotSizeOf(form);
+  const proxy = rowByRole(form, 'amount')?.querySelector<HTMLInputElement>(`[${AMOUNT_ATTR}]`);
+  if (proxy) {
+    // 手数只取整数，金额因此永远是标准手的整数倍。
+    const amount = lots === undefined ? 0 : Math.floor(lots) * lotSize;
+    proxy.value = amount === 0 ? '' : amount.toLocaleString('en-US');
+  }
+  showLots(form, lots);
+}
+
+/** 把纯数字串按千分位写回输入框，并尽量把光标留在原来的数字位置。 */
+function paintAmount(proxy: HTMLInputElement, digits: string, digitsBefore: number) {
+  proxy.value = Number(digits).toLocaleString('en-US');
+  let pos = 0;
+  let seen = 0;
+  while (pos < proxy.value.length && seen < digitsBefore) {
+    const char = proxy.value[pos];
+    if (char >= '0' && char <= '9') {
+      seen++;
+    }
+    pos++;
+  }
+  proxy.setSelectionRange(pos, pos);
+}
+
+/**
+ * 把原生手数输入框换成「金额」输入：
+ *  - 原生 input 保留在 DOM 里当状态载体（游戏靠它算数量 / 总价 / 费用），只是不显示；
+ *  - 玩家在代理输入框里填基准货币总量，按标准手换算成手数写回原生 input。
+ */
+function mountAmountInput(form: Element) {
+  const holder = rowByRole(form, 'amount')?.querySelector("[class*='FormComponent__input']");
+  const native = holder?.querySelector<HTMLInputElement>('input');
+  if (!holder || !native) {
+    return;
+  }
+  const lotSize = lotSizeOf(form);
+  let proxy = holder.querySelector<HTMLInputElement>(`[${AMOUNT_ATTR}]`);
+  if (proxy === null) {
+    proxy = document.createElement('input');
+    proxy.type = 'text';
+    proxy.inputMode = 'decimal';
+    proxy.autocomplete = 'off';
+    proxy.setAttribute(AMOUNT_ATTR, '');
+    proxy.setAttribute('title', `填要换的基准货币总量（一标准手 = ${lotSize.toLocaleString()}）`);
+    proxy.style.cssText = [
+      'width: 100%',
+      'min-width: 0',
+      'border: 0',
+      'padding: 0',
+      'background: transparent',
+      'color: inherit',
+      'font: inherit',
+      'text-align: right',
+      'outline: none',
+    ].join(';');
+    native.style.display = 'none';
+    native.parentElement?.appendChild(proxy);
+    const commit = (digits: string, digitsBefore: number) => {
+      if (digits === '') {
+        proxy!.value = '';
+        changeInputValue(native, '');
+        showLots(form, undefined);
+        return;
+      }
+      paintAmount(proxy!, digits, digitsBefore);
+      // 手数必须是整数：不足一手的零头直接舍掉（宁可少买，也不越界）。
+      const lots = Math.floor(Number(digits) / lotSize);
+      changeInputValue(native, String(lots));
+      showLots(form, lots);
+    };
+    proxy.addEventListener('input', () => {
+      const raw = proxy!.value;
+      const caret = proxy!.selectionStart ?? raw.length;
+      commit(raw.replace(/[^\d]/g, ''), raw.slice(0, caret).replace(/[^\d]/g, '').length);
+    });
+    // 失焦时把金额对齐到整手：输入 2,500 会变成 2,000（两手），与「手数」行一致。
+    proxy.addEventListener('blur', () => {
+      const digits = proxy!.value.replace(/[^\d]/g, '');
+      const lots = digits === '' ? 0 : Math.floor(Number(digits) / lotSize);
+      proxy!.value = lots === 0 ? '' : (lots * lotSize).toLocaleString('en-US');
+      changeInputValue(native, lots === 0 ? '' : String(lots));
+      showLots(form, lots === 0 ? undefined : lots);
+    });
+  }
+  // 表单重建后原生仍可能带着上一次的手数，拿来回填金额。
+  if (proxy.value === '' && native.value.trim() !== '') {
+    setAmountFromLots(form, Number(native.value));
+  }
+}
+
 const CURRENCY_ROWS = new Set(['基准货币', '报价货币']);
 const CURRENCY_CODE = /[（(]\s*([A-Z]{3})\s*[）)]/;
 
@@ -188,14 +345,14 @@ function markCurrencyRows(form: Element) {
   }
 }
 
-// 「付出 / 到手」是下单时最该一眼看到的两个数：买 → 付出总价、到手扣费后；卖 → 付出数量、到手扣费后。
-const PAY_LABEL: Readonly<Record<Side, string>> = { buy: '总价', sell: '数量' };
+// 「付出 / 到手」是下单时最该一眼看到的两个数：买 → 付出总价、到手扣费后；卖 → 付出金额（基准货币总量）、到手扣费后。
+const PAY_LABEL: Readonly<Record<Side, string>> = { buy: '总价', sell: '手数' };
 const GET_LABEL = '扣费后总数';
 
 function tidyForm(anchor: Element, form: Element) {
   const payLabel = PAY_LABEL[currentSide(anchor)];
   for (const row of form.children) {
-    const label = (row.querySelector('label > span')?.textContent ?? '').trim();
+    const label = nativeLabel(row);
     row.removeAttribute('data-rp-fx-pay');
     row.removeAttribute('data-rp-fx-get');
     row.removeAttribute('data-rp-fx-order');
@@ -208,13 +365,27 @@ function tidyForm(anchor: Element, form: Element) {
     if (order !== undefined) {
       row.setAttribute('data-rp-fx-order', order);
     }
+    const role = ROW_ROLES[label];
+    if (role !== undefined) {
+      row.setAttribute(ROLE_ATTR, role);
+    }
     if (label === payLabel) {
       row.setAttribute('data-rp-fx-pay', '');
     } else if (label === GET_LABEL) {
       row.setAttribute('data-rp-fx-get', '');
     }
+    // 改写显示文案（手数 → 金额、数量 → 手数）。原生的「手数 ⓘ」提示讲的是按手买卖，
+    // 换成金额后不再成立，由 CSS 一并隐掉那个图标。
+    const display = DISPLAY_LABEL[label];
+    if (display !== undefined) {
+      const span = row.querySelector('label > span');
+      if (span && span.textContent !== display) {
+        span.textContent = display;
+      }
+    }
   }
   markCurrencyRows(form);
+  mountAmountInput(form);
 }
 
 /**
@@ -373,6 +544,42 @@ html.refined-prun
   display: none !important;
 }
 
+/* 原生输入框写死 179px：既让「金额」框和「价格上限」框宽度对不上，窗口收窄时又会向外溢出、
+   压到右侧盘口。这里让内层与输入框都铺满整行并允许收缩——所有输入框左右边界就一致了。 */
+html.refined-prun form[class*='ForExPlaceOrderForm__form'] [class*='FormComponent__input'] > * {
+  flex: 1 1 auto !important;
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+
+html.refined-prun form[class*='ForExPlaceOrderForm__form'] [class*='FormComponent__input'] > * > * {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+
+html.refined-prun form[class*='ForExPlaceOrderForm__form'] [class*='FormComponent__input'] input {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  box-sizing: border-box;
+}
+
+html.refined-prun form[class*='ForExPlaceOrderForm__form'] > * > [class*='FormComponent__input'] {
+  min-width: 0 !important;
+}
+
+/* 窗口收到很窄时，「发布订单」标签 + 两颗按钮放不进一行，按钮会顶出表单压到盘口上。
+   这一行允许换行，按钮各有最小宽度，放不下就落到第二行。 */
+html.refined-prun form[class*='ForExPlaceOrderForm__form'] > [class*='forms__cmd'] {
+  flex-wrap: wrap;
+}
+
+html.refined-prun form[class*='ForExPlaceOrderForm__form'] > [class*='forms__cmd'] > [data-rp-fxpo-trade] {
+  min-width: 52px;
+}
+
 /* 货币行只显示三字代码：原文字号压成 0，再用伪元素画代码（完整名称在 title 里）。 */
 html.refined-prun [data-rp-fx-code] {
   font-size: 0 !important;
@@ -382,6 +589,22 @@ html.refined-prun [data-rp-fx-code]::before {
   content: attr(data-rp-fx-code);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+
+/* 「数量」这一行显示的是换算出来的手数：原文字号压 0，用伪元素画手数。 */
+html.refined-prun [data-rp-fx-lots] {
+  font-size: 0 !important;
+}
+
+html.refined-prun [data-rp-fx-lots]::before {
+  content: attr(data-rp-fx-lots);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 金额行改成按总量填，原生那个「货币仅可以标准手的整倍数买卖」的 ⓘ 提示会误导，隐掉。 */
+html.refined-prun [data-rp-fx-role='amount'] > label [class*='Tooltip__container'] {
+  display: none !important;
 }
 
 html.refined-prun [data-rp-fx-pay] > label::before {
@@ -407,10 +630,6 @@ html.refined-prun [data-rp-fx-get] [class*='FormComponent__input'] * {
   font-variant-numeric: tabular-nums;
 }
 
-html.refined-prun [data-rp-fx-get] {
-  border-top: 1px solid rgba(128, 128, 128, 0.25);
-  padding-top: 2px;
-}
 `;
 
 function init() {
