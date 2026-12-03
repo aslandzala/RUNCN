@@ -1,5 +1,15 @@
 # 界面主题框架（Theme Framework）
 
+> **已让位上游（2026-12-03）**：主题规范以**上游统一重设计**为准 ——
+> 引擎与语义变量层（`--rp-pop-*` / `--rp-ctrl-*` / `--rp-progress-*` / `--rp-overlay-backdrop` /
+> `--rp-scroll-thumb`）见 `src/features/basic/` 与 `src/refined-prun.css` 的「统一浮层与控件」段；
+> 组件用法见 `docs/feature-patterns.md`。本地 `theme.ts` / `theme-ceramic.ts` 已与上游一致，
+> **不要再按本文件去改主题引擎**。
+>
+> 本文件自此降级为**历史台账**：只用来查踩坑记录与过往决策（§3 引擎原理、§6 红线、
+> §7 修改台账仍有参考价值）。新增主题只需在 `src/features/basic/themes/*.css` 加色板 +
+> 注册表加一行。以下为原文存档。
+
 > 本文件是 **RUNCN 本地 fork 的主题规范**，不随 PR 提交上游。
 > 两个单一事实源：`src/features/basic/theme-registry.ts`（主题元数据）、本文件（规则与流程）。
 >
