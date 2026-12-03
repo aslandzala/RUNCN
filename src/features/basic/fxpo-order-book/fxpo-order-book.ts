@@ -153,10 +153,15 @@ function mountTradeButtons(anchor: Element, form: Element) {
     button.type = 'button';
     button.textContent = side === 'buy' ? '买入' : '卖出';
     button.setAttribute(TRADE_BUTTON_ATTR, side);
-    // 外观与 CXPO 的「发布订单」按钮完全一致：直接复用原生按钮的类名，不额外上色。
-    // 方向靠按钮文字区分，避免同一行出现两种视觉语言。
+    // 复用原生按钮的类名拿到一致的字号、内边距与圆角，再补一层色块。
     button.className = native.className;
     button.style.marginLeft = '4px';
+    // 色块用接近不透明的 inset 阴影：原生按钮自带主题主色底，半透明色压不住，
+    // 深色主题下会变成两块深蓝，看不出买还是卖。
+    button.style.boxShadow =
+      side === 'buy'
+        ? 'inset 0 0 0 9999px rgba(178, 56, 56, 0.92)'
+        : 'inset 0 0 0 9999px rgba(40, 118, 78, 0.92)';
     button.addEventListener('click', () => {
       void enqueue(() => submitOrder(anchor, side));
     });

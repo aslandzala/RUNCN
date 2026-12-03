@@ -54,7 +54,6 @@ import './cxpo-bigger-buttons';
 
 import './cxpo-order-book/cxpo-order-book';
 import './cxpo-quick-price';
-import './fx-market-panel/fx-market-panel';
 import './fxpo-order-book/fxpo-order-book';
 import './theme';
 import './exp-expert-eta';
