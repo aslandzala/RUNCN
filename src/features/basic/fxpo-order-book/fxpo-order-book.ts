@@ -133,6 +133,89 @@ async function submitOrder(anchor: Element, side: Side) {
   }
 }
 
+// 原生表单顺序是按「信息罗列」排的（基准货币 → 标准手 → 手数 → 数量 → 报价货币 → 当前价格
+// → 限价 → 总价 → 费用 → 总计费用 → 扣费后总数 → 发布订单），下单时看着乱。
+// 这里按「填多少 → 什么价 → 付多少 → 收多少 → 提交」重排，并把纯常量行（标准手、基准货币、
+// 报价货币、费用）藏掉：
+//   手数 → 数量 → 当前价格 → 限价 → 付出(总价/数量) → 总计费用 → 到手(扣费后总数) → 发布订单
+// 用 CSS `order` 而不是移动 DOM：表单一改成 flex column，React 重渲染不会把顺序打回去，
+// 也不会出现「节点被挪走后 React 找不到」的问题。
+const ROW_ORDER: Readonly<Record<string, string>> = {
+  手数: '1',
+  数量: '2',
+  当前价格: '3',
+  价格上限: '4',
+  价格下限: '4',
+  总价: '5',
+  总计费用: '6',
+  扣费后总数: '7',
+  发布订单: '8',
+};
+
+const HIDDEN_ROWS = new Set(['标准手', '基准货币', '报价货币', '费用']);
+
+// 「付出 / 到手」是下单时最该一眼看到的两个数：买 → 付出总价、到手扣费后；卖 → 付出数量、到手扣费后。
+const PAY_LABEL: Readonly<Record<Side, string>> = { buy: '总价', sell: '数量' };
+const GET_LABEL = '扣费后总数';
+
+function tidyForm(anchor: Element, form: Element) {
+  const payLabel = PAY_LABEL[currentSide(anchor)];
+  for (const row of form.children) {
+    const label = (row.querySelector('label > span')?.textContent ?? '').trim();
+    row.removeAttribute('data-rp-fx-pay');
+    row.removeAttribute('data-rp-fx-get');
+    row.removeAttribute('data-rp-fx-order');
+    if (HIDDEN_ROWS.has(label)) {
+      row.setAttribute('data-rp-fx-hidden', '');
+      continue;
+    }
+    row.removeAttribute('data-rp-fx-hidden');
+    const order = ROW_ORDER[label];
+    if (order !== undefined) {
+      row.setAttribute('data-rp-fx-order', order);
+    }
+    if (label === payLabel) {
+      row.setAttribute('data-rp-fx-pay', '');
+    } else if (label === GET_LABEL) {
+      row.setAttribute('data-rp-fx-get', '');
+    }
+  }
+}
+
+/**
+ * 「当前价格」右侧的「设置」按钮由原生实现，实测会把当前价按 2 位小数四舍五入写进限价框
+ * （1.0003 → 1.00），等于把价格改错了。这里接管这次点击：直接读「当前价格」显示的完整数字
+ * 写进当前方向的限价框，并阻止原生的处理。
+ */
+function overrideSetPrice(anchor: Element, form: Element) {
+  const row = [...form.children].find(
+    r => (r.querySelector('label > span')?.textContent ?? '').trim() === '当前价格',
+  );
+  const button = row?.querySelector('button');
+  if (!row || !button || button.dataset.rpFxSetPrice === '1') {
+    return;
+  }
+  button.dataset.rpFxSetPrice = '1';
+  button.addEventListener(
+    'click',
+    event => {
+      event.preventDefault();
+      event.stopPropagation();
+      const text = (row.querySelector('[class*="FormComponent__input"]')?.textContent ?? '').trim();
+      const match = text.match(/\d+(?:\.\d+)?/);
+      if (!match) {
+        return;
+      }
+      const side = currentSide(anchor);
+      const input = findInput(anchor, LIMIT_INPUT[side]);
+      if (input) {
+        changeInputValue(input, match[0]);
+      }
+    },
+    true,
+  );
+}
+
 /**
  * 在「发布订单」那一行挂上买入 / 卖出两枚按钮，并隐藏原生那枚只会按当前页签下单的按钮。
  * React 重建表单时会被一起清掉，由 mutationObserver 重新挂。
@@ -153,15 +236,19 @@ function mountTradeButtons(anchor: Element, form: Element) {
     button.type = 'button';
     button.textContent = side === 'buy' ? '买入' : '卖出';
     button.setAttribute(TRADE_BUTTON_ATTR, side);
-    // 复用原生按钮的类名拿到一致的字号、内边距与圆角，再补一层色块。
-    button.className = native.className;
+    // 和 CXPO 的买入/卖出完全同一套外观：CXPO 底部就是两颗原生按钮，
+    // 买入用 Button.success（浅绿）、卖出用 Button.danger（浅红），外加 Button.btn 基础样式。
+    // 不要复用 FXPO 原生那颗提交按钮的 primary 类——那是石板蓝，和 CXPO 不一致。
+    button.className = [C.Button.btn, side === 'buy' ? C.Button.success : C.Button.danger].join(
+      ' ',
+    );
+    // 「发布订单」行是 flex 容器，按钮直接放进去会被拉满整行高度（实测 40×32）；
+    // 这里压回原生按钮的高度，并让两颗按钮均分宽度，和 CXPO 的两颗按钮（约 75×19）一致。
+    button.style.height = '19px';
+    button.style.padding = '0 8px';
+    button.style.flex = '1 1 0';
+    button.style.alignSelf = 'center';
     button.style.marginLeft = '4px';
-    // 色块用接近不透明的 inset 阴影：原生按钮自带主题主色底，半透明色压不住，
-    // 深色主题下会变成两块深蓝，看不出买还是卖。
-    button.style.boxShadow =
-      side === 'buy'
-        ? 'inset 0 0 0 9999px rgba(178, 56, 56, 0.92)'
-        : 'inset 0 0 0 9999px rgba(40, 118, 78, 0.92)';
     button.addEventListener('click', () => {
       void enqueue(() => submitOrder(anchor, side));
     });
@@ -199,6 +286,8 @@ function onTileReady(tile: PrunTile) {
     if (tabBar) {
       tabBar.style.display = 'none';
     }
+    tidyForm(anchor, form);
+    overrideSetPrice(anchor, form);
     mountTradeButtons(anchor, form);
   };
 
@@ -219,8 +308,67 @@ function onTileReady(tile: PrunTile) {
   observer.observe(anchor, { childList: true, subtree: true });
 }
 
+const STYLE_ID = 'rp-fxpo-amounts';
+
+// 「付出 / 到手」两行的强化样式：给标签加前缀文案，把数字放大加粗。
+// 只动字号与字重，不碰颜色——主题引擎会重写样式表里的颜色，浅色主题下容易被洗掉。
+const CSS = `
+/* 表单改成一列 flex：这样能用 order 重排，而不必真的移动 React 管的节点。 */
+html.refined-prun form[class*='ForExPlaceOrderForm__form'] {
+  display: flex;
+  flex-direction: column;
+}
+
+html.refined-prun [data-rp-fx-order='1'] { order: 1; }
+html.refined-prun [data-rp-fx-order='2'] { order: 2; }
+html.refined-prun [data-rp-fx-order='3'] { order: 3; }
+html.refined-prun [data-rp-fx-order='4'] { order: 4; }
+html.refined-prun [data-rp-fx-order='5'] { order: 5; }
+html.refined-prun [data-rp-fx-order='6'] { order: 6; }
+html.refined-prun [data-rp-fx-order='7'] { order: 7; }
+html.refined-prun [data-rp-fx-order='8'] { order: 8; }
+
+html.refined-prun [data-rp-fx-hidden] {
+  display: none !important;
+}
+
+html.refined-prun [data-rp-fx-pay] > label::before {
+  content: '付出 ';
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+html.refined-prun [data-rp-fx-get] > label::before {
+  content: '到手 ';
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+/* 付出 / 到手的数字放大加粗，一眼能看出换汇结果。
+   只动字号与字重，不碰颜色——主题引擎会重写样式表里的颜色。 */
+html.refined-prun [data-rp-fx-pay] [class*='FormComponent__input'],
+html.refined-prun [data-rp-fx-get] [class*='FormComponent__input'],
+html.refined-prun [data-rp-fx-pay] [class*='FormComponent__input'] *,
+html.refined-prun [data-rp-fx-get] [class*='FormComponent__input'] * {
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  font-variant-numeric: tabular-nums;
+}
+
+html.refined-prun [data-rp-fx-get] {
+  border-top: 1px solid rgba(128, 128, 128, 0.25);
+  padding-top: 2px;
+}
+`;
+
 function init() {
-  // 表单 + 216px 盘口：原来 450 的表单宽度不够两者并排。
+  if (document.getElementById(STYLE_ID) === null) {
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = CSS;
+    document.head.appendChild(style);
+  }
+  // 表单 + 盘口：原来 450 的表单宽度不够两者并排。
   increaseDefaultBufferSize('FXPO', { width: 220 });
   tiles.observe('FXPO', onTileReady);
 }
