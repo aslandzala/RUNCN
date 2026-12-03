@@ -641,9 +641,7 @@ const writeHint =
   border-radius: 4px;
   margin-bottom: 6px;
   overflow: hidden;
-  /* 收到「标题 + 输入框 + 重命名 + 并入」刚好放下的宽度：
-     窗口再宽也不铺开，卡片头右端的按钮和表格最后一列就能落在同一条竖线上。 */
-  max-width: 490px;
+  /* 跟 BSN 的表格一样铺满窗口：两张视图宽度一致，切换时不会一边宽一边窄。 */
 }
 
 .cardOver {
