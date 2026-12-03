@@ -165,8 +165,9 @@ function compact(value: number): string {
 
 <style module>
 .container {
-  width: 216px;
-  flex: 0 0 216px;
+  /* 与左侧表单等分随窗口伸缩（左侧也是 flex: 1 1 0），不再是固定宽。 */
+  flex: 1 1 0;
+  min-width: 190px;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -220,6 +221,9 @@ function compact(value: number): string {
 
 .container table {
   width: 100%;
+  /* 固定表格布局：手数 / 价格按内容宽度定死，多出来的宽度全给「交易方」。
+     否则窗口一拉宽，两列数字就被摊得老远。 */
+  table-layout: fixed;
 }
 
 .container thead th {
@@ -228,10 +232,12 @@ function compact(value: number): string {
 }
 
 .lotsHeader {
+  width: 44px;
   text-align: right;
 }
 
 .priceHeader {
+  width: 62px;
   text-align: right;
 }
 

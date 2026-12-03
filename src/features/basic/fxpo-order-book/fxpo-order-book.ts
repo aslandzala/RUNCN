@@ -1,6 +1,7 @@
 import FxOrderBook from './FxOrderBook.vue';
 import { changeInputValue } from '@src/utils/dom';
 import { increaseDefaultBufferSize } from '@src/infrastructure/prun-ui/buffer-sizes';
+import { initFxMatrixOpenOrder } from '../fx-matrix-open-order';
 
 type Side = 'buy' | 'sell';
 
@@ -135,24 +136,57 @@ async function submitOrder(anchor: Element, side: Side) {
 
 // 原生表单顺序是按「信息罗列」排的（基准货币 → 标准手 → 手数 → 数量 → 报价货币 → 当前价格
 // → 限价 → 总价 → 费用 → 总计费用 → 扣费后总数 → 发布订单），下单时看着乱。
-// 这里按「填多少 → 什么价 → 付多少 → 收多少 → 提交」重排，并把纯常量行（标准手、基准货币、
-// 报价货币、费用）藏掉：
-//   手数 → 数量 → 当前价格 → 限价 → 付出(总价/数量) → 总计费用 → 到手(扣费后总数) → 发布订单
+// 这里按「哪个货币对 → 填多少 → 什么价 → 付多少 → 收多少 → 提交」重排，并把纯常量行
+// （标准手恒 1000、费用恒 0.1%）藏掉：
+//   基准货币 → 报价货币 → 手数 → 数量 → 当前价格 → 限价 → 付出(总价/数量) → 总计费用
+//   → 到手(扣费后总数) → 发布订单
 // 用 CSS `order` 而不是移动 DOM：表单一改成 flex column，React 重渲染不会把顺序打回去，
 // 也不会出现「节点被挪走后 React 找不到」的问题。
 const ROW_ORDER: Readonly<Record<string, string>> = {
-  手数: '1',
-  数量: '2',
-  当前价格: '3',
-  价格上限: '4',
-  价格下限: '4',
-  总价: '5',
-  总计费用: '6',
-  扣费后总数: '7',
-  发布订单: '8',
+  基准货币: '1',
+  报价货币: '2',
+  手数: '3',
+  数量: '4',
+  当前价格: '5',
+  价格上限: '6',
+  价格下限: '6',
+  总价: '7',
+  总计费用: '8',
+  扣费后总数: '9',
+  发布订单: '10',
 };
 
-const HIDDEN_ROWS = new Set(['标准手', '基准货币', '报价货币', '费用']);
+const HIDDEN_ROWS = new Set(['标准手', '费用']);
+
+const CURRENCY_ROWS = new Set(['基准货币', '报价货币']);
+const CURRENCY_CODE = /[（(]\s*([A-Z]{3})\s*[）)]/;
+
+/** 货币行只留三字代码（「NCE Coupons（NCC）」→ NCC）。
+ *  不改 React 管的文本节点：把代码写进 data 属性，由 CSS 将原文字号压成 0、
+ *  再用伪元素画出代码，完整名称留在 title 里供悬停查看。 */
+function markCurrencyRows(form: Element) {
+  for (const row of form.children) {
+    const label = (row.querySelector('label > span')?.textContent ?? '').trim();
+    if (!CURRENCY_ROWS.has(label)) {
+      continue;
+    }
+    const value = row.querySelector("[class*='StaticInput__static']");
+    if (!value) {
+      continue;
+    }
+    const full = (value.textContent ?? '').trim();
+    const code = CURRENCY_CODE.exec(full)?.[1];
+    if (code === undefined) {
+      continue;
+    }
+    if (value.getAttribute('data-rp-fx-code') !== code) {
+      value.setAttribute('data-rp-fx-code', code);
+    }
+    if (value.getAttribute('title') !== full) {
+      value.setAttribute('title', full);
+    }
+  }
+}
 
 // 「付出 / 到手」是下单时最该一眼看到的两个数：买 → 付出总价、到手扣费后；卖 → 付出数量、到手扣费后。
 const PAY_LABEL: Readonly<Record<Side, string>> = { buy: '总价', sell: '数量' };
@@ -180,6 +214,7 @@ function tidyForm(anchor: Element, form: Element) {
       row.setAttribute('data-rp-fx-get', '');
     }
   }
+  markCurrencyRows(form);
 }
 
 /**
@@ -273,8 +308,9 @@ function onTileReady(tile: PrunTile) {
     if (parent.querySelector('[data-rp-fxpo-book]') === null) {
       parent.style.display = 'flex';
       parent.style.alignItems = 'flex-start';
-      form.style.flex = '1 1 auto';
-      // 不设 min-width: 0 的话，表单内容宽度会把 flex 撑开，右边的盘口被窗口边缘裁掉。
+      // 左栏按内容宽度（标签 + 输入框）定宽、不参与拉伸：这样输入框紧贴标签，
+      // 行右侧不会留一截空白；窗口变宽时多出来的空间全给右侧盘口。
+      form.style.flex = '0 1 auto';
       form.style.minWidth = '0';
       createFragmentApp(FxOrderBook, {
         ticker: tile.parameter,
@@ -319,17 +355,53 @@ html.refined-prun form[class*='ForExPlaceOrderForm__form'] {
   flex-direction: column;
 }
 
-html.refined-prun [data-rp-fx-order='1'] { order: 1; }
-html.refined-prun [data-rp-fx-order='2'] { order: 2; }
-html.refined-prun [data-rp-fx-order='3'] { order: 3; }
-html.refined-prun [data-rp-fx-order='4'] { order: 4; }
-html.refined-prun [data-rp-fx-order='5'] { order: 5; }
-html.refined-prun [data-rp-fx-order='6'] { order: 6; }
-html.refined-prun [data-rp-fx-order='7'] { order: 7; }
-html.refined-prun [data-rp-fx-order='8'] { order: 8; }
+${[...new Set(Object.values(ROW_ORDER))]
+  .map(order => `html.refined-prun [data-rp-fx-order='${order}'] { order: ${order}; }`)
+  .join('\n')}
 
 html.refined-prun [data-rp-fx-hidden] {
   display: none !important;
+}
+
+/* 左侧原生列很宽（标签 140px + 输入框吃掉整行），把宽度让给右侧盘口：
+   标签收窄到 88px，输入框固定 124px。输入框紧贴标签右侧，行内不留空白，
+   左侧整列于是按内容宽度收窄（表单本身不再拉伸，见 fxpo-order-book.ts 的 flex 设置）。 */
+html.refined-prun form[class*='ForExPlaceOrderForm__form'] > * > label {
+  width: 88px !important;
+  min-width: 88px !important;
+}
+
+html.refined-prun
+  form[class*='ForExPlaceOrderForm__form']
+  > *:not(:has(button))
+  > [class*='FormComponent__input'] {
+  flex: 0 0 124px !important;
+  max-width: 124px !important;
+}
+
+/* 发布订单那一行现在是两颗买入/卖出按钮：左侧「发布订单」标签没有信息量，去掉；
+   包着原生按钮的那个空壳（按钮本身已隐藏）也一并收起，好让两枚按钮均分整行宽度。
+   只认 forms__cmd，否则会把「当前价格」那行带「设置」按钮的标签一起藏掉。 */
+html.refined-prun form[class*='ForExPlaceOrderForm__form'] > [class*='forms__cmd'] > label {
+  display: none !important;
+}
+
+html.refined-prun
+  form[class*='ForExPlaceOrderForm__form']
+  > [class*='forms__cmd']
+  > [class*='FormComponent__input'] {
+  display: none !important;
+}
+
+/* 货币行只显示三字代码：原文字号压成 0，再用伪元素画代码（完整名称在 title 里）。 */
+html.refined-prun [data-rp-fx-code] {
+  font-size: 0 !important;
+}
+
+html.refined-prun [data-rp-fx-code]::before {
+  content: attr(data-rp-fx-code);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 html.refined-prun [data-rp-fx-pay] > label::before {
@@ -371,10 +443,12 @@ function init() {
   // 表单 + 盘口：原来 450 的表单宽度不够两者并排。
   increaseDefaultBufferSize('FXPO', { width: 220 });
   tiles.observe('FXPO', onTileReady);
+  // 汇率矩阵点交叉汇率直接开本货币对的 FXPO——同一条换汇动线，共用本功能开关。
+  initFxMatrixOpenOrder();
 }
 
 features.add(
   import.meta.url,
   init,
-  'FXPO：内嵌外汇盘口（含交易方、买卖一、价差、24h 与深度），并在发布订单一行提供买入/卖出按钮。',
+  'FX：汇率矩阵隐藏 ECD 行列、点交叉汇率直接开对应 FXPO；下单窗内嵌盘口（含交易方、买卖一、价差、24h 与深度），并在发布订单一行提供买入/卖出按钮。',
 );

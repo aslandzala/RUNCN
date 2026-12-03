@@ -20,7 +20,6 @@ const isOwnOrder = computed(() => order.trader.id === companyStore.value?.id);
 const lots = computed(() => Math.max(1, Math.floor((order.amount.amount ?? 0) / lotSize)));
 const price = computed(() => order.limit.rate.toFixed(decimals));
 const trader = computed(() => order.trader.name || order.trader.code || '未知');
-const hint = computed(() => `${fixed0(order.amount.amount ?? 0)} ${order.amount.currency} 可成交`);
 
 function guardOwnOrder() {
   // 自己的挂单点开编辑窗，与 CXOB 里点自己订单的行为一致。
@@ -49,7 +48,7 @@ function onLotsClick() {
 </script>
 
 <template>
-  <tr :class="$style.row" :title="hint" @click="onPriceClick">
+  <tr :class="$style.row" @click="onPriceClick">
     <td :class="[C.ForExOrderBook.amount, $style.lots]" @click.stop="onLotsClick">
       <div :class="isOwnOrder ? link.link : undefined">{{ fixed0(lots) }}</div>
     </td>
