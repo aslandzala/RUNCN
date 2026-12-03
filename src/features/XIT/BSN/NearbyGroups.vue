@@ -20,6 +20,10 @@ import {
   type BaseEntry,
 } from './jump-cluster';
 
+// 嵌在 BSN 里时，上方的计数（别名 / 产物 / 分组 / 未分组）已经由 BSN 的工具栏给出，
+// 这里不再重复一遍，只留「≤ N 跳」这一个开关。
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false });
+
 const DEFAULT_LIMIT = 3;
 const LIMIT_KEY = 'rp-bsr-jump-limit';
 
@@ -139,9 +143,11 @@ const writeHint =
 
 <template>
   <div :class="$style.toolbar">
-    <span :class="$style.badge">基地 {{ bases.length }}</span>
-    <span :class="$style.badge">已分组 {{ bases.length - ungrouped.length }}</span>
-    <span :class="$style.badge">未分组 {{ ungrouped.length }}</span>
+    <template v-if="!props.embedded">
+      <span :class="$style.badge">基地 {{ bases.length }}</span>
+      <span :class="$style.badge">已分组 {{ bases.length - ungrouped.length }}</span>
+      <span :class="$style.badge">未分组 {{ ungrouped.length }}</span>
+    </template>
     <label :class="$style.limit">
       ≤
       <input

@@ -133,31 +133,6 @@ const drafts = reactive<Record<string, string>>({});
 const productDrafts = reactive<Record<string, string>>({});
 const groupDrafts = reactive<Record<string, string>>({});
 
-// 两个视图：编辑（原有的别名/产物/分组表格）与就近分组（原 XIT BSR 的聚类视图）。
-// 两边写的是同一份 userData.baseGroups，切回来直接看到对方写入的结果。
-const view = ref<'edit' | 'near'>('edit');
-
-/**
- * 切视图前丢掉未提交的草稿。
- * 行内输入是「提交时整组覆盖」，草稿留着不改，切到就近分组写入后再切回来一提交，
- * 就会把刚写进去的分组盖回去。宁可让用户重新输入，也不要悄悄覆盖数据。
- */
-function switchView(next: 'edit' | 'near') {
-  if (next === view.value) {
-    return;
-  }
-  for (const key of Object.keys(drafts)) {
-    delete drafts[key];
-  }
-  for (const key of Object.keys(productDrafts)) {
-    delete productDrafts[key];
-  }
-  for (const key of Object.keys(groupDrafts)) {
-    delete groupDrafts[key];
-  }
-  view.value = next;
-}
-
 function draftFor(siteId: string): string {
   return drafts[siteId] ?? userData.baseAliases[siteId] ?? '';
 }
@@ -290,176 +265,136 @@ function resetFilters() {
 </script>
 
 <template>
-  <div :class="$style.headRow">
-    <SectionHeader :class="$style.headTitle">基地别名</SectionHeader>
-    <div :class="$style.tabs">
-      <button
-        type="button"
-        :class="[$style.chip, view === 'edit' && $style.chipOn]"
-        :style="view === 'edit' ? onlyUnsetOnStyle : undefined"
-        :aria-pressed="view === 'edit'"
-        @click="switchView('edit')">
-        编辑
-      </button>
-      <button
-        type="button"
-        :class="[$style.chip, view === 'near' && $style.chipOn]"
-        :style="view === 'near' ? onlyUnsetOnStyle : undefined"
-        :aria-pressed="view === 'near'"
-        @click="switchView('near')">
-        就近分组
-      </button>
-    </div>
-  </div>
+  <SectionHeader>基地别名</SectionHeader>
 
-  <template v-if="view === 'edit'">
-    <div :class="$style.toolbar">
-      <span :class="$style.badge">别名 {{ aliasedCount }}/{{ baseRows.length }}</span>
-      <span :class="$style.badge">产物 {{ productsCount }}</span>
-      <span :class="$style.badge">分组 {{ groupsCount }}</span>
-      <button
-        type="button"
-        :class="[$style.chip, onlyUnset && $style.chipOn]"
-        :style="onlyUnset ? onlyUnsetOnStyle : undefined"
-        :aria-pressed="onlyUnset"
-        @click="onlyUnset = !onlyUnset">
-        <span :class="$style.chipMark" aria-hidden="true">{{ onlyUnset ? '✓' : '' }}</span>
-        只看未设 {{ unsetCount }}
-      </button>
-      <span :class="$style.search">
-        <input
-          v-model="query"
-          type="text"
-          autocomplete="off"
-          spellcheck="false"
-          placeholder="搜索基地 / 别名 / 产物"
-          aria-label="搜索基地" />
-      </span>
-    </div>
-    <table v-if="rows.length > 0" :class="$style.table">
-      <!-- 列宽按比例：窄窗先压输入列，标签列与自然ID 不参与收缩。 -->
-      <colgroup>
-        <col style="width: 19%" />
-        <col style="width: 27%" />
-        <col style="width: 14%" />
-        <col style="width: 30%" />
-        <col style="width: 10%" />
-      </colgroup>
-      <thead>
-        <tr>
-          <th>别名</th>
-          <th>
-            产物
-            <Tooltip position="bottom" :max-width="280" :tooltip="productsHint" />
-          </th>
-          <th>
-            分组
-            <Tooltip position="bottom" :max-width="280" :tooltip="groupsHint" />
-          </th>
-          <th>基地</th>
-          <th />
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="row in rows" :key="row.siteId">
-          <td :class="$style.nameCell">
-            <input
-              :value="draftFor(row.siteId)"
-              :class="$style.ghost"
-              type="text"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="+ 设别名"
-              :aria-label="`${row.planetName} 的别名`"
-              @input="onAliasInput(row.siteId, ($event.target as HTMLInputElement).value)"
-              @blur="onAliasBlur(row.siteId)"
-              @keydown.enter.prevent="onAliasEnter(row.siteId, $event)"
-              @keydown.esc="onAliasEscape(row.siteId, $event)" />
-          </td>
-          <td>
-            <input
-              :value="productDraftFor(row.siteId)"
-              :class="$style.ghost"
-              type="text"
-              autocomplete="off"
-              spellcheck="false"
-              :placeholder="productsPlaceholder(row.siteId)"
-              :aria-label="`${row.planetName} 的产物 ticker`"
-              title="逗号或空格分隔的 ticker 列表；环线提取最终产物时优先读取此处"
-              @input="onProductsInput(row.siteId, ($event.target as HTMLInputElement).value)"
-              @blur="onProductsBlur(row.siteId)"
-              @keydown.enter.prevent="onProductsEnter(row.siteId, $event)"
-              @keydown.esc="onProductsEscape(row.siteId, $event)" />
-          </td>
-          <td>
-            <input
-              :value="groupDraftFor(row.siteId)"
-              :class="$style.ghost"
-              type="text"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="+ 分组"
-              :aria-label="`${row.planetName} 的供应链分组`"
-              title="逗号或空格分隔的分组名；产业链环线按分组载入基地"
-              @input="onGroupsInput(row.siteId, ($event.target as HTMLInputElement).value)"
-              @blur="onGroupsBlur(row.siteId)"
-              @keydown.enter.prevent="onGroupsEnter(row.siteId, $event)"
-              @keydown.esc="onGroupsEscape(row.siteId, $event)" />
-          </td>
-          <!-- 「基地」与「星球标识符」并成一列：主行星球名，次行自然ID（BS 入口）。
+  <div :class="$style.toolbar">
+    <span :class="$style.badge">别名 {{ aliasedCount }}/{{ baseRows.length }}</span>
+    <span :class="$style.badge">产物 {{ productsCount }}</span>
+    <span :class="$style.badge">分组 {{ groupsCount }}</span>
+    <span :class="$style.badge">未分组 {{ baseRows.length - groupsCount }}</span>
+    <button
+      type="button"
+      :class="[$style.chip, onlyUnset && $style.chipOn]"
+      :style="onlyUnset ? onlyUnsetOnStyle : undefined"
+      :aria-pressed="onlyUnset"
+      @click="onlyUnset = !onlyUnset">
+      <span :class="$style.chipMark" aria-hidden="true">{{ onlyUnset ? '✓' : '' }}</span>
+      只看未设 {{ unsetCount }}
+    </button>
+    <span :class="$style.search">
+      <input
+        v-model="query"
+        type="text"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="搜索基地 / 别名 / 产物"
+        aria-label="搜索基地" />
+    </span>
+  </div>
+  <table v-if="rows.length > 0" :class="$style.table">
+    <!-- 列宽按比例：窄窗先压输入列，标签列与自然ID 不参与收缩。 -->
+    <colgroup>
+      <col style="width: 19%" />
+      <col style="width: 27%" />
+      <col style="width: 14%" />
+      <col style="width: 30%" />
+      <col style="width: 10%" />
+    </colgroup>
+    <thead>
+      <tr>
+        <th>别名</th>
+        <th>
+          产物
+          <Tooltip position="bottom" :max-width="280" :tooltip="productsHint" />
+        </th>
+        <th>
+          分组
+          <Tooltip position="bottom" :max-width="280" :tooltip="groupsHint" />
+        </th>
+        <th>基地</th>
+        <th />
+      </tr>
+    </thead>
+    <tbody>
+      <tr v-for="row in rows" :key="row.siteId">
+        <td :class="$style.nameCell">
+          <input
+            :value="draftFor(row.siteId)"
+            :class="$style.ghost"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="+ 设别名"
+            :aria-label="`${row.planetName} 的别名`"
+            @input="onAliasInput(row.siteId, ($event.target as HTMLInputElement).value)"
+            @blur="onAliasBlur(row.siteId)"
+            @keydown.enter.prevent="onAliasEnter(row.siteId, $event)"
+            @keydown.esc="onAliasEscape(row.siteId, $event)" />
+        </td>
+        <td>
+          <input
+            :value="productDraftFor(row.siteId)"
+            :class="$style.ghost"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            :placeholder="productsPlaceholder(row.siteId)"
+            :aria-label="`${row.planetName} 的产物 ticker`"
+            title="逗号或空格分隔的 ticker 列表；环线提取最终产物时优先读取此处"
+            @input="onProductsInput(row.siteId, ($event.target as HTMLInputElement).value)"
+            @blur="onProductsBlur(row.siteId)"
+            @keydown.enter.prevent="onProductsEnter(row.siteId, $event)"
+            @keydown.esc="onProductsEscape(row.siteId, $event)" />
+        </td>
+        <td>
+          <input
+            :value="groupDraftFor(row.siteId)"
+            :class="$style.ghost"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="+ 分组"
+            :aria-label="`${row.planetName} 的供应链分组`"
+            title="逗号或空格分隔的分组名；产业链环线按分组载入基地"
+            @input="onGroupsInput(row.siteId, ($event.target as HTMLInputElement).value)"
+            @blur="onGroupsBlur(row.siteId)"
+            @keydown.enter.prevent="onGroupsEnter(row.siteId, $event)"
+            @keydown.esc="onGroupsEscape(row.siteId, $event)" />
+        </td>
+        <!-- 「基地」与「星球标识符」并成一列：主行星球名，次行自然ID（BS 入口）。
              自然ID 不参与收缩，窄窗先截星球名。 -->
-          <td :class="$style.placeCell">
-            <span :class="$style.planetName" :title="row.planetName">{{ row.planetName }}</span>
-            <span :class="$style.naturalId"
-              ><PrunLink :command="`BS ${row.naturalId}`">{{ row.naturalId }}</PrunLink></span
-            >
-          </td>
-          <td :class="$style.actionCell">
-            <button
-              v-if="hasContent(row)"
-              type="button"
-              :class="$style.clear"
-              :title="`清除 ${row.alias || row.planetName} 的别名 / 产物 / 分组`"
-              :aria-label="`清除 ${row.planetName} 的别名、产物与分组`"
-              @mousedown.prevent
-              @click="onClear(row.siteId)">
-              清除
-            </button>
-          </td>
-        </tr>
-      </tbody>
-    </table>
-    <div v-else-if="baseRows.length === 0" :class="$style.empty">
-      还没有任何基地。先建一个基地再来设置别名。
-    </div>
-    <div v-else :class="$style.empty"
-      >没有匹配的基地（<button :class="$style.linkBtn" @click="resetFilters">清除筛选</button
-      >）</div
-    >
-  </template>
-  <NearbyGroups v-else />
+        <td :class="$style.placeCell">
+          <span :class="$style.planetName" :title="row.planetName">{{ row.planetName }}</span>
+          <span :class="$style.naturalId"
+            ><PrunLink :command="`BS ${row.naturalId}`">{{ row.naturalId }}</PrunLink></span
+          >
+        </td>
+        <td :class="$style.actionCell">
+          <button
+            v-if="hasContent(row)"
+            type="button"
+            :class="$style.clear"
+            :title="`清除 ${row.alias || row.planetName} 的别名 / 产物 / 分组`"
+            :aria-label="`清除 ${row.planetName} 的别名、产物与分组`"
+            @mousedown.prevent
+            @click="onClear(row.siteId)">
+            清除
+          </button>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <div v-else-if="baseRows.length === 0" :class="$style.empty">
+    还没有任何基地。先建一个基地再来设置别名。
+  </div>
+  <div v-else :class="$style.empty"
+    >没有匹配的基地（<button :class="$style.linkBtn" @click="resetFilters">清除筛选</button>）</div
+  >
+
+  <NearbyGroups embedded />
 </template>
 
 <style module>
-/* 标题与视图页签同一行：SectionHeader 占满剩余宽度，页签贴右。 */
-.headRow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.headTitle {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.tabs {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex: 0 0 auto;
-}
-
 .empty {
   padding: 10px;
   color: #888;
