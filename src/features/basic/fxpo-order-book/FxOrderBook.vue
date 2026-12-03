@@ -1,24 +1,25 @@
 <script setup lang="ts">
 import { fxobStore } from '@src/infrastructure/prun-api/data/fxob';
 import { isEmpty } from 'ts-extras';
+import { fixed0 } from '@src/utils/format';
 import FxOrderRow from './FxOrderRow.vue';
 
-// 外汇下单窗（FXPO）内嵌的紧凑交易面板：数量/价格自己填，点「买入」或「卖出」直接提交，
-// 不再有方向页签要切。提交走原生表单（切方向 → 填手数/限价 → 点发布），所以买卖都只是
-// 普通限价单：能立即撮合就成交，撮合不了就成为挂在盘口上的挂单。
+// 外汇下单窗（FXPO）右侧的盘口。买卖按钮不在这里——它们在左下角原生「发布订单」那一行，
+// 读的就是左侧已填好的手数与限价（买入=价格上限、卖出=价格下限），所以左右天然联动。
 //
 // 方向语义：卖单（sellingOrders，别人卖基准货币）→ 点它相当于买入；买单反之。
-// 点行只把「手数 / 价格」抄进上面的输入框，真正下单的方向由按钮决定。
-const { ticker, onTrade } = defineProps<{
+// 点挂单行会把该行手数、价格写进左侧原生输入框（onPick），游戏随即算出总价与费用。
+const { ticker, onPick } = defineProps<{
   ticker?: string;
-  onTrade: (side: Side, lots: number, price: string) => Promise<void>;
+  /** 点价格列只传价格；点手数列连数量一起传（与 CXPO 的行为一致）。 */
+  onPick: (side: Side, price: string, lots?: number) => void;
 }>();
 
 type Side = 'buy' | 'sell';
 
 const book = computed(() => fxobStore.getByTicker(ticker));
 
-/** 一手 = lotSize 个基准货币单位，FXPO 的「手数」输入框就是按这个换算的。 */
+/** 一手 = lotSize 个基准货币单位，与左侧「手数」输入框同一单位。 */
 const lotSize = computed(() => book.value?.lotSize.amount ?? 1);
 const decimals = computed(() => book.value?.pair.decimals ?? 4);
 
@@ -40,76 +41,89 @@ const spread = computed(() => {
   return (ask - bid).toFixed(decimals.value);
 });
 
+/** 价差占中间价的百分比：绝对值看不出贵不贵，比例才有可比性。 */
+const spreadPercent = computed(() => {
+  const ask = book.value?.ask?.rate;
+  const bid = book.value?.bid?.rate;
+  if (ask === undefined || bid === undefined || ask + bid === 0) {
+    return '--';
+  }
+  return `${(((ask - bid) / ((ask + bid) / 2)) * 100).toFixed(2)}%`;
+});
+
 /** 价格列的单位：报价货币代码（如 AIC）。注意 pair.quote 是完整 Currency 对象，
  *  与挂单里 CurrencyAmount.currency（裸字符串）的类型不同。 */
 const quoteCurrency = computed(() => book.value?.pair.quote.code ?? '');
 
-const lots = ref('');
-const price = ref('');
-const busy = ref(false);
+const dayLow = computed(() => book.value?.price.low.rate);
+const dayHigh = computed(() => book.value?.price.high.rate);
+const dayVolume = computed(() => book.value?.price.traded);
 
-/** 点挂单行：把该行的手数与价格抄进输入框（不提交）。 */
-function pickRow(_side: Side, rowLots: number, rowPrice: string) {
-  lots.value = String(rowLots);
-  price.value = rowPrice;
-}
+/** 盘口两侧合计的挂单手数，用来判断这对货币的深度。 */
+const totalLots = computed(() => {
+  const sum = (list: PrunApi.FXBrokerOrder[] | undefined) =>
+    (list ?? []).reduce((acc, x) => acc + (x.amount.amount ?? 0), 0) / lotSize.value;
+  return { sell: sum(book.value?.sellingOrders), buy: sum(book.value?.buyingOrders) };
+});
 
-async function trade(side: Side) {
-  if (busy.value) {
-    return;
+const fmtRate = (rate: number | undefined) =>
+  rate === undefined ? '--' : rate.toFixed(decimals.value);
+
+/** 大数字压缩成 1.23M / 45.6k：成交量动辄七位数，全写会撑破这一栏。 */
+function compact(value: number): string {
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000) {
+    return `${(value / 1_000_000).toFixed(2)}M`;
   }
-  const lotsValue = Math.floor(Number(lots.value));
-  const parsedPrice = Number(price.value);
-  if (
-    !Number.isFinite(lotsValue) ||
-    lotsValue <= 0 ||
-    !Number.isFinite(parsedPrice) ||
-    parsedPrice <= 0
-  ) {
-    return;
+  if (abs >= 1_000) {
+    return `${(value / 1_000).toFixed(1)}k`;
   }
-  // 价格按该货币对的小数位规范化：原生输入框按 decimals 显示，比对与提交都要一致。
-  const normalizedPrice = parsedPrice.toFixed(decimals.value);
-  busy.value = true;
-  try {
-    await onTrade(side, lotsValue, normalizedPrice);
-  } finally {
-    busy.value = false;
-  }
+  return fixed0(value);
 }
 </script>
 
 <template>
   <div :class="$style.container" data-rp-fxpo-book>
-    <div :class="$style.orderForm">
-      <label :class="$style.field">
-        <span>手数</span>
-        <input v-model="lots" inputmode="numeric" :class="$style.input" />
-      </label>
-      <label :class="$style.field">
-        <span>价格</span>
-        <input v-model="price" inputmode="decimal" :class="$style.input" />
-      </label>
-      <div :class="$style.actions">
-        <button type="button" :class="$style.buy" :disabled="busy" @click="trade('buy')"
-          >买入</button
-        >
-        <button type="button" :class="$style.sell" :disabled="busy" @click="trade('sell')">
-          卖出
-        </button>
+    <div :class="$style.summary" data-rp-fxpo-summary>
+      <div :class="$style.summaryRow">
+        <span :class="$style.summaryLabel">卖一</span>
+        <span :class="[$style.summaryValue, C.ForExOrderBook.offerPrice]">{{
+          fmtRate(book?.ask?.rate)
+        }}</span>
+        <span :class="$style.summaryLabel">买一</span>
+        <span :class="[$style.summaryValue, C.ForExOrderBook.requestPrice]">{{
+          fmtRate(book?.bid?.rate)
+        }}</span>
+      </div>
+      <div :class="$style.summaryRow">
+        <span :class="$style.summaryLabel">价差</span>
+        <span :class="$style.summaryValue">{{ spread }}</span>
+        <span :class="$style.summaryMuted">({{ spreadPercent }})</span>
+      </div>
+      <div :class="$style.summaryRow">
+        <span :class="$style.summaryLabel">24h</span>
+        <span :class="$style.summaryValue">{{ fmtRate(dayLow) }}–{{ fmtRate(dayHigh) }}</span>
+      </div>
+      <div :class="$style.summaryRow">
+        <span :class="$style.summaryLabel">量</span>
+        <span :class="$style.summaryValue">
+          成交 {{ dayVolume ? compact(dayVolume.amount) : '--' }} · 挂单
+          {{ compact(totalLots.sell) }}/{{ compact(totalLots.buy) }}
+        </span>
       </div>
     </div>
-    <div :class="$style.scroll">
+    <div :class="$style.tableArea">
       <table>
         <thead>
           <tr>
-            <th>手数</th>
-            <th>价格 {{ quoteCurrency }}</th>
+            <th :class="$style.lotsHeader">手数</th>
+            <th :class="$style.priceHeader">价格 {{ quoteCurrency }}</th>
+            <th :class="$style.traderHeader">交易方</th>
           </tr>
         </thead>
         <tbody>
           <tr v-if="isEmpty(offers)">
-            <td :class="C.ForExOrderBook.empty" colSpan="2">暂无卖单</td>
+            <td :class="C.ForExOrderBook.empty" colSpan="3">暂无卖单</td>
           </tr>
           <template v-else>
             <FxOrderRow
@@ -119,19 +133,19 @@ async function trade(side: Side) {
               side="buy"
               :lot-size="lotSize"
               :decimals="decimals"
-              :on-pick="pickRow" />
+              :on-pick="onPick" />
           </template>
         </tbody>
         <tbody>
           <tr>
-            <td colSpan="2" :class="[C.ForExOrderBook.spread, $style.spread]">
+            <td colSpan="3" :class="[C.ForExOrderBook.spread, $style.spread]">
               差价：<span :style="{ color: '#eee' }">{{ spread }}</span>
             </td>
           </tr>
         </tbody>
         <tbody>
           <tr v-if="isEmpty(requests)">
-            <td :class="C.ForExOrderBook.empty" colSpan="2">暂无买单</td>
+            <td :class="C.ForExOrderBook.empty" colSpan="3">暂无买单</td>
           </tr>
           <template v-else>
             <FxOrderRow
@@ -141,7 +155,7 @@ async function trade(side: Side) {
               side="sell"
               :lot-size="lotSize"
               :decimals="decimals"
-              :on-pick="pickRow" />
+              :on-pick="onPick" />
           </template>
         </tbody>
       </table>
@@ -151,97 +165,81 @@ async function trade(side: Side) {
 
 <style module>
 .container {
-  width: 172px;
-  flex: 0 0 172px;
+  width: 216px;
+  flex: 0 0 216px;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  /* 窄窗下窗口只留得出这么多：字号与内边距收一点，五位数手数 + 四位价才不会溢出。 */
+  /* 与左侧原生表单拉开一条分隔线，两块读作同一个窗口的两栏而不是互不相干。 */
+  padding-left: 8px;
+  border-left: 1px solid var(--rp-skin-border, rgba(128, 128, 128, 0.35));
   font-size: 11px;
 }
 
-.orderForm {
+.summary {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   padding-bottom: 3px;
-  border-bottom: 1px solid var(--rp-skin-border, rgba(128, 128, 128, 0.35));
   margin-bottom: 2px;
+  border-bottom: 1px solid var(--rp-skin-border, rgba(128, 128, 128, 0.35));
+  font-size: 10px;
 }
 
-.field {
+.summaryRow {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 4px;
+  white-space: nowrap;
 }
 
-.field > span {
-  flex: 0 0 26px;
-  opacity: 0.75;
+.summaryLabel {
+  flex: 0 0 auto;
+  opacity: 0.6;
 }
 
-.input {
+.summaryValue {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.summaryMuted {
   flex: 1 1 auto;
-  min-width: 0;
-  height: 18px;
-  padding: 0 4px;
-  font: inherit;
-  color: inherit;
-  background: var(--rp-skin-input-bg, rgba(0, 0, 0, 0.18));
-  border: 1px solid var(--rp-skin-border, rgba(128, 128, 128, 0.45));
-  border-radius: 3px;
+  opacity: 0.55;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.actions {
-  display: flex;
-  gap: 3px;
-  margin-top: 1px;
-}
-
-.buy,
-.sell {
-  flex: 1 1 0;
-  height: 20px;
-  padding: 0;
-  font: inherit;
-  font-weight: 600;
-  color: inherit;
-  border: 1px solid var(--rp-skin-border, rgba(128, 128, 128, 0.45));
-  border-radius: 3px;
-  background: transparent;
-  cursor: pointer;
-}
-
-.buy:disabled,
-.sell:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-/* 买入红 / 卖出绿（国内涨跌约定）。用 inset 阴影着色：主题引擎会重写样式表里的
-   background / border 颜色，阴影不在它的接管范围内，浅色主题下也不会被洗白。 */
-.buy {
-  box-shadow: inset 0 0 0 9999px rgba(198, 70, 70, 0.22);
-}
-
-.sell {
-  box-shadow: inset 0 0 0 9999px rgba(58, 138, 96, 0.22);
-}
-
-.scroll {
+.tableArea {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: none;
 }
 
-.scroll table {
+.container table {
   width: 100%;
 }
 
-.scroll th,
-.scroll td {
+.container thead th {
+  padding: 1px 2px;
+  text-align: right;
+}
+
+.lotsHeader {
+  text-align: right;
+}
+
+.priceHeader {
+  text-align: right;
+}
+
+.traderHeader {
+  text-align: left;
+}
+
+.container td {
   padding: 1px 2px;
 }
 

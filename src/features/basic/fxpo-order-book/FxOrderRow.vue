@@ -9,7 +9,8 @@ const { order, side, lotSize, decimals, onPick } = defineProps<{
   side: 'buy' | 'sell';
   lotSize: number;
   decimals: number;
-  onPick: (side: 'buy' | 'sell', lots: number, price: string) => void;
+  /** lots 省略时只把价格传到左侧价格框（点价格列 / 点整行）。 */
+  onPick: (side: 'buy' | 'sell', price: string, lots?: number) => void;
 }>();
 
 const isOwnOrder = computed(() => order.trader.id === companyStore.value?.id);
@@ -18,21 +19,38 @@ const isOwnOrder = computed(() => order.trader.id === companyStore.value?.id);
 // 可成交量，宁可少一手也不越界；不足一手时按一手填，免得点上去没有任何反应。
 const lots = computed(() => Math.max(1, Math.floor((order.amount.amount ?? 0) / lotSize)));
 const price = computed(() => order.limit.rate.toFixed(decimals));
+const trader = computed(() => order.trader.name || order.trader.code || '未知');
 const hint = computed(() => `${fixed0(order.amount.amount ?? 0)} ${order.amount.currency} 可成交`);
 
-function onClick() {
+function guardOwnOrder() {
   // 自己的挂单点开编辑窗，与 CXOB 里点自己订单的行为一致。
   if (isOwnOrder.value) {
     void showBuffer(`FXO ${order.id.substring(0, 8)}`);
+    return true;
+  }
+  return false;
+}
+
+/** 点价格列（或整行）：只传价格，数量保持玩家已填的值。 */
+function onPriceClick() {
+  if (guardOwnOrder()) {
     return;
   }
-  onPick(side, lots.value, price.value);
+  onPick(side, price.value);
+}
+
+/** 点手数列：价格 + 这一行可成交的手数一起传，等于「按这档吃」。 */
+function onLotsClick() {
+  if (guardOwnOrder()) {
+    return;
+  }
+  onPick(side, price.value, lots.value);
 }
 </script>
 
 <template>
-  <tr :class="$style.row" :title="hint" @click="onClick">
-    <td :class="[C.ForExOrderBook.amount, $style.lots]">
+  <tr :class="$style.row" :title="hint" @click="onPriceClick">
+    <td :class="[C.ForExOrderBook.amount, $style.lots]" @click.stop="onLotsClick">
       <div :class="isOwnOrder ? link.link : undefined">{{ fixed0(lots) }}</div>
     </td>
     <td
@@ -42,6 +60,9 @@ function onClick() {
         $style.price,
       ]">
       <div>{{ price }}</div>
+    </td>
+    <td :class="[$style.trader, isOwnOrder ? link.link : undefined]" :title="trader">
+      {{ trader }}
     </td>
   </tr>
 </template>
@@ -61,5 +82,18 @@ function onClick() {
 
 .price {
   text-align: right;
+}
+
+/* 交易方名按列宽截断，完整名字放在 title 里，免得撑开表格。 */
+.trader {
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.75;
+}
+
+.row:hover .trader {
+  opacity: 1;
 }
 </style>
