@@ -43,6 +43,8 @@ const EXPLICIT: Readonly<Record<string, FeatureGroupId>> = {
   'browser-tab-name': 'ui',
   // 外汇下单窗的订单簿：前缀规则只认 cx/lm，这里显式归到「市场与交易」。
   'fxpo-order-book': 'market',
+  // 汇率矩阵改成盘口列表：同属外汇，归「市场与交易」。
+  'fx-market-panel': 'market',
   'bui-sort-recipes': 'base',
   'clickable-apex-logo': 'ui',
   'exp-expert-eta': 'base',
