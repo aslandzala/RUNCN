@@ -478,15 +478,15 @@ function resetFilters() {
     <!-- 九列：前四列逐基地编辑，中间四列是到各交易所的跳数，最后一列是操作。
          列宽写死百分比，节头行与数据行共用一个 colgroup，边界天生对齐。 -->
     <colgroup>
-      <col style="width: 16%" />
-      <col style="width: 20%" />
-      <col style="width: 12%" />
       <col style="width: 15%" />
-      <col style="width: 4.5%" />
-      <col style="width: 4.5%" />
-      <col style="width: 4.5%" />
-      <col style="width: 4.5%" />
+      <col style="width: 18%" />
+      <col style="width: 16%" />
       <col style="width: 19%" />
+      <col style="width: 5.4%" />
+      <col style="width: 5.4%" />
+      <col style="width: 5.4%" />
+      <col style="width: 5.4%" />
+      <col style="width: 10.4%" />
     </colgroup>
     <thead>
       <tr>
@@ -793,9 +793,10 @@ function resetFilters() {
 /* ── 表格：列宽按比例，窄窗先压输入列 ── */
 .table {
   width: 100%;
-  /* 列宽是百分比，窗口再宽各列都会跟着拉长；封顶 780px。
-     再宽就该给跳数、基地这些短内容列撑出空白了，宁可右边留一点。 */
-  max-width: 780px;
+  /* 列宽是百分比，窗口再宽各列都会跟着拉长；封顶 635px。
+     别名与产物各缩了三分之一，操作列只留「移出 清除」两个按钮的宽度，
+     整张表贴着左边排，右侧空出来的地方留给窗口。 */
+  max-width: 635px;
   table-layout: fixed;
 }
 
@@ -944,7 +945,8 @@ function resetFilters() {
 }
 
 .sectionTitle {
-  flex: 1 1 auto;
+  /* 不吃满整行：标题多长就占多长，后面的输入框 / 重命名 / 并入紧跟着左排。 */
+  flex: 0 1 auto;
   min-width: 0;
   font-size: 12px;
   font-weight: 600;
