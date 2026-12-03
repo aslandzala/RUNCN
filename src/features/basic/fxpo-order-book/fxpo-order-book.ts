@@ -308,9 +308,8 @@ function onTileReady(tile: PrunTile) {
     if (parent.querySelector('[data-rp-fxpo-book]') === null) {
       parent.style.display = 'flex';
       parent.style.alignItems = 'flex-start';
-      // 左栏按内容宽度（标签 + 输入框）定宽、不参与拉伸：这样输入框紧贴标签，
-      // 行右侧不会留一截空白；窗口变宽时多出来的空间全给右侧盘口。
-      form.style.flex = '0 1 auto';
+      // 左栏回到原生行为：占据窗口剩余宽度（与右侧盘口按比例分），过窄时允许收缩。
+      form.style.flex = '1 1 auto';
       form.style.minWidth = '0';
       createFragmentApp(FxOrderBook, {
         ticker: tile.parameter,
@@ -363,39 +362,10 @@ html.refined-prun [data-rp-fx-hidden] {
   display: none !important;
 }
 
-/* 左侧原生列很宽（标签 140px + 输入框吃掉整行），把宽度让给右侧盘口：
-   标签收窄到 96px，输入框固定 124px。输入框紧贴标签右侧，行内不留空白，
-   左侧整列于是按内容宽度收窄（表单本身不再拉伸，见 fxpo-order-book.ts 的 flex 设置）。 */
-html.refined-prun form[class*='ForExPlaceOrderForm__form'] > * > label {
-  width: 96px !important;
-  min-width: 96px !important;
-}
-
-html.refined-prun
-  form[class*='ForExPlaceOrderForm__form']
-  > *:not([class*='forms__cmd'])
-  > [class*='FormComponent__input'] {
-  flex: 0 0 124px !important;
-  max-width: 124px !important;
-}
-
-/* 原生输入框内层是写死的 179px：容器收窄后它会向左溢出，压住左侧标签（这就是错位的来源）。
-   这里把内层的宽度交回容器，输入框才真的按 124px 显示。 */
-html.refined-prun form[class*='ForExPlaceOrderForm__form'] [class*='FormComponent__input'] > *,
-html.refined-prun form[class*='ForExPlaceOrderForm__form'] [class*='FormComponent__input'] input {
-  width: 100% !important;
-  min-width: 0 !important;
-  max-width: 100% !important;
-  box-sizing: border-box;
-}
-
-/* 发布订单那一行现在是两颗买入/卖出按钮：左侧「发布订单」标签没有信息量，去掉；
-   包着原生按钮的那个空壳（按钮本身已隐藏）也一并收起，好让两枚按钮均分整行宽度。
-   只认 forms__cmd，否则会把「当前价格」那行带「设置」按钮的标签一起藏掉。 */
-html.refined-prun form[class*='ForExPlaceOrderForm__form'] > [class*='forms__cmd'] > label {
-  display: none !important;
-}
-
+/* 左侧宽度保持原生（标签 140px、输入框铺满整行）：收窄后原生行里的数值、单位和
+   「设置」按钮会被挤到一起，读起来更乱。
+   只做一件必要的事：发布订单那一行现在是两颗自建按钮，原生那颗按钮（已隐藏）还占着一个
+   空壳，把空壳收起，两枚按钮才能均分剩下的宽度。 */
 html.refined-prun
   form[class*='ForExPlaceOrderForm__form']
   > [class*='forms__cmd']

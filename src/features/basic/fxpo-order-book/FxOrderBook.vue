@@ -221,9 +221,9 @@ function compact(value: number): string {
 
 .container table {
   width: 100%;
-  /* 固定表格布局：手数 / 价格按内容宽度定死，多出来的宽度全给「交易方」。
-     否则窗口一拉宽，两列数字就被摊得老远。 */
-  table-layout: fixed;
+  /* 用自动布局而不是 fixed：fixed 下「手数 / 价格」写死的宽度放不下 20,000 这类数字，
+     会溢出到隔壁列；同时剩余宽度还会被算进一个不存在的列，右侧留一大片空白。
+     自动布局按内容给宽度，多出来的空间自然全给「交易方」。 */
 }
 
 .container thead th {
@@ -232,12 +232,10 @@ function compact(value: number): string {
 }
 
 .lotsHeader {
-  width: 44px;
   text-align: right;
 }
 
 .priceHeader {
-  width: 62px;
   text-align: right;
 }
 
