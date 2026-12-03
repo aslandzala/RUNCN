@@ -2,7 +2,7 @@
 // 基地管理面板：一张表把所有基地摊开，按分组分节。
 //
 // 每行可直接改别名 / 产物 / 分组，右侧四列是到四个交易所的跳数；
-// 节头行给出「N 个基地 · 最远 X 跳」，已有分组可重命名 / 并入别的组，
+// 节头行给出「N 个基地 · 最远 X 跳」，已有分组可在这里重命名，
 // 尚未分组的基地按 ≤ N 跳聚成「建议组合」，命名写入即成正式分组。
 //
 // 聚类、距离换算与分组读写在 ./jump-cluster，这里只管草稿、过滤与渲染。
@@ -91,7 +91,7 @@ interface SectionRow {
   sectionKind: 'group' | 'suggest' | 'single';
   /** 已拼好的标题文案。 */
   title: string;
-  /** 已有分组的名字，用于重命名 / 并入；建议与落单节为空串。 */
+  /** 已有分组的名字，用于重命名；建议与落单节为空串。 */
   groupName: string;
   /** 组内最远跳数超过阈值。 */
   over: boolean;
@@ -241,12 +241,6 @@ function commitRename(name: string) {
   const copy = { ...renameDrafts.value };
   delete copy[name];
   renameDrafts.value = copy;
-}
-
-function onMergeGroup(from: string, event: Event) {
-  const select = event.target as HTMLSelectElement;
-  renameGroupTag(baseRows.value, from, select.value);
-  select.value = '';
 }
 
 function onRemoveFromGroup(base: BaseEntry, group: string) {
@@ -478,15 +472,15 @@ function resetFilters() {
     <!-- 九列：前四列逐基地编辑，中间四列是到各交易所的跳数，最后一列是操作。
          列宽写死百分比，节头行与数据行共用一个 colgroup，边界天生对齐。 -->
     <colgroup>
-      <col style="width: 15%" />
-      <col style="width: 18%" />
       <col style="width: 16%" />
       <col style="width: 19%" />
-      <col style="width: 5.4%" />
-      <col style="width: 5.4%" />
-      <col style="width: 5.4%" />
-      <col style="width: 5.4%" />
-      <col style="width: 10.4%" />
+      <col style="width: 16%" />
+      <col style="width: 19%" />
+      <col style="width: 4%" />
+      <col style="width: 4%" />
+      <col style="width: 4%" />
+      <col style="width: 4%" />
+      <col style="width: 14%" />
     </colgroup>
     <thead>
       <tr>
@@ -540,19 +534,6 @@ function resetFilters() {
                   @click="commitRename(row.section.groupName)">
                   重命名
                 </button>
-                <select
-                  v-if="namedGroups.length > 1"
-                  :class="$style.sectionPicker"
-                  :aria-label="`把 ${row.section.groupName} 并入其它分组`"
-                  @change="onMergeGroup(row.section.groupName, $event)">
-                  <option value="">并入…</option>
-                  <option
-                    v-for="other in namedGroups.filter(x => x.name !== row.section.groupName)"
-                    :key="other.name"
-                    :value="other.name">
-                    {{ other.name }}
-                  </option>
-                </select>
               </template>
               <template v-else-if="row.section.sectionKind === 'suggest'">
                 <input
@@ -793,10 +774,7 @@ function resetFilters() {
 /* ── 表格：列宽按比例，窄窗先压输入列 ── */
 .table {
   width: 100%;
-  /* 列宽是百分比，窗口再宽各列都会跟着拉长；封顶 635px。
-     别名与产物各缩了三分之一，操作列只留「移出 清除」两个按钮的宽度，
-     整张表贴着左边排，右侧空出来的地方留给窗口。 */
-  max-width: 635px;
+  /* 跟着窗口伸缩：列宽全是百分比，窗口多宽表格就多宽。 */
   table-layout: fixed;
 }
 
@@ -934,7 +912,8 @@ function resetFilters() {
 /* ── 节头行（已有分组 / 建议组合 / 未分组） ──
    用中性灰底，主题引擎不会把它当「彩色背景」降饱和，深浅主题都稳。 */
 .table .sectionCell {
-  padding: 3px 6px;
+  /* 右内边距和操作列一致（2px），节头那三个控件的右边缘才和「清除」落在同一条竖线上。 */
+  padding: 3px 2px 3px 6px;
   background: rgba(128, 128, 128, 0.13);
 }
 
@@ -945,8 +924,8 @@ function resetFilters() {
 }
 
 .sectionTitle {
-  /* 不吃满整行：标题多长就占多长，后面的输入框 / 重命名 / 并入紧跟着左排。 */
-  flex: 0 1 auto;
+  /* 吃满整行，把输入框和「重命名」推到右端，与表格末列的「清除」右边缘对齐。 */
+  flex: 1 1 auto;
   min-width: 0;
   font-size: 12px;
   font-weight: 600;
@@ -973,12 +952,6 @@ function resetFilters() {
   line-height: 16px;
   padding: 0 6px;
   cursor: pointer;
-}
-
-.sectionPicker {
-  flex: 0 0 auto;
-  font-size: 11px;
-  max-width: 96px;
 }
 
 /* ── 跳数列：右对齐 + 等宽数字，最近交易所加粗 ── */
