@@ -63,8 +63,8 @@ export interface Skin {
     line: string;
     lineSoft: string;
   };
-  // 呼吸灯专用配色（R52）：与 indicator / status 完全独立，每套主题各自定义
-  // 三档，保证通知脉冲跟该主题的主色调一致，而不是借通用的「成功绿」。
+  // 游戏原生「呼吸灯」的三档配色：与 indicator / status 完全独立，每套主题各自
+  // 定义，让通知脉冲跟该主题的主色调一致，而不是借通用的成功/警告色。
   pulse: {
     success: string;
     secondary: string;
@@ -619,22 +619,12 @@ function addToBucket(bucket: Bucket, selector: string, decls: Map<string, string
 // 不再叠加左侧色条。daysSupplied（正常绿）继续走通用映射保持素淡。
 const STATUS_RE = /days(Warning|Missing)/;
 
-// 游戏原生「呼吸灯」：左侧竖排按钮 COM 的右缘新消息脉冲、COM 面板内频道
-// 左缘的未读竖条，共用 effects__shadowPulse{Success,Secondary,Failure} ——
-// 有色小块 + 6px 同色外发光 + 2s 无限 opacity 呼吸。它们承载通知语义，
-// 通用降饱和会把亮绿/亮蓝/亮红压成≈画布的淡色（浅色主题下几乎看不见），
-// 现在走每套主题独立定义的 skin.pulse 三档配色，与主题主色调一致；
-// animation 保持原样不动（见 R52）。
+// 游戏原生「呼吸灯」：左侧竖排按钮 COM 右缘的新消息脉冲、COM 面板内频道左缘的
+// 未读竖条，共用 effects__shadowPulse{Success,Secondary,Failure}——有色小块 + 6px
+// 同色外发光 + 2s 无限 opacity 呼吸。它们承载通知语义，通用降饱和会把亮绿/亮蓝/
+// 亮红压成 ≈ 画布的淡色（浅色主题下几乎看不见）。这里改走每套主题自己的
+// skin.pulse 三档配色，与主题主色调一致；animation 保持原样不动。
 const PULSE_RE = /effects__shadowPulse(Success|Secondary|Failure)/;
-
-// 游戏原生状态指示灯（航线执行 RTE 的航点 / 船只状态、各处 Status__ok /
-// warning / error 小圆点）：原生是「实色填充 + 同色发光」，主题引擎的通用
-// 降饱和会把实色收成 ≈ 背景的 0.13~0.16 透明淡色，深色自定义主题下几乎看不见。
-// 这里单独给回「实色填充 + 同色柔光」，颜色走各主题的状态语义色，浅 / 深主题都
-// 高对比。必须用 `\.Status__` 锚定：OrderStatus__* / ContractStatus__* /
-// AdStatus__* 是其它语义状态（多数为文字色 / 徽章），类名里也含「Status」但不带
-// 前置点号，不能误命中；Status__light 只是圆点底座（无底色），也不参与。
-const STATUS_DOT_RE = /\.Status__(ok|warning|error)/;
 
 function pulseOverride(selector: string, skin: Skin): Map<string, string> | null {
   const match = selector.match(PULSE_RE);
@@ -670,26 +660,28 @@ function statusOverride(selector: string, skin: Skin): Map<string, string> | nul
   ]);
 }
 
-function statusDotOverride(selector: string): Map<string, string> | null {
+// 状态圆点：游戏原生是「实色圆点 + 同色柔光」，用来标记航线节点、任务步骤等
+// 是否正常 / 告警 / 异常。通用降饱和会把它压成 ≈ 背景的透明淡色，浅底深底都
+// 几乎看不见，必须单独给回实色。必须用 `\.Status__` 锚定：OrderStatus__* /
+// ContractStatus__* / AdStatus__* 是其它语义状态徽章，Status__light 只是圆点
+// 底座（无底色），都不参与。
+const STATUS_DOT_RE = /\.Status__(ok|warning|error)/;
+
+function statusDotOverride(selector: string, skin: Skin): Map<string, string> | null {
   const match = selector.match(STATUS_DOT_RE);
-  if (!match) {
+  if (match === null) {
     return null;
   }
-  // 用 --rp-skin-* 语义色而非 --rp-cc-status-*-text：前者在 light / paper（skin 模式）
-  // 与 ceramic / nebula / starforge（token 模式，别名指回 --rp-cc-*）里都定义，
-  // 后者只在 token 主题里有；light / paper 缺 --rp-cc-status-* 会让 var() 落到
-  // 初始值（透明），圆点直接消失。颜色保持语义一致（R04 单一来源）。
+  // 取各皮肤都提供的实色：绿 / 暗琥珀 / 红。warning 用深琥珀字色而不是
+  // status.warning.border——后者在浅底上只有约 1.8:1，圆点依旧看不清。
   const color =
     match[1] === 'ok'
-      ? 'var(--rp-skin-success)'
+      ? skin.indicator.success
       : match[1] === 'warning'
-        ? 'var(--rp-skin-warning)'
-        : 'var(--rp-skin-danger)';
+        ? skin.status.warning.text
+        : skin.indicator.danger;
   return new Map<string, string>([
-    // 实色填充：原本的 0.13~0.16 透明淡色在深底上几乎看不见，换成状态语义实色。
     ['background-color', color],
-    // 同色柔光：比原生 5px/1px 略收敛，让小圆点在浅 / 深底上都能被一眼看到，
-    // 又不至于糊成一团。颜色与填充同色，避免引入第二套色值。
     ['box-shadow', `0 0 5px 1px ${color}`],
   ]);
 }
@@ -838,16 +830,11 @@ function collect(
       if (prefix) {
         grouped.set(prefix, bucket);
       }
-      // 期限/告警语义色单独兜底，不能被通用降饱和映射吃掉。
-      // 呼吸灯优先：它既是语义通知，又完全靠 box-shadow 发光（侧栏那个指示器
-      // 本身是 0x0 的发光点），被通用映射压淡后等于没有提示。
+      // 呼吸灯优先：它既是语义通知，又完全靠 box-shadow 发光，被通用映射压淡后
+      // 等于没有提示。其次是期限/告警语义色，同样不能被降饱和吃掉。
       const pulse = pulseOverride(rule.selectorText, skin);
       const status = pulse === null ? statusOverride(rule.selectorText, skin) : null;
-      // 状态指示灯最后兜底：它原本是实色 + 同色发光，通用降饱和会把它压成
-      // ≈ 背景的透明淡色，深色主题下几乎看不见，必须单独给回实色填充。
-      const statusDot =
-        pulse === null && status === null ? statusDotOverride(rule.selectorText) : null;
-      const override = pulse ?? status ?? statusDot;
+      const override = pulse ?? status;
       if (override !== null) {
         addToBucket(bucket, rule.selectorText, override);
       } else {
@@ -871,6 +858,14 @@ function collect(
         const semantic = semanticOverride(rule.selectorText, rule.style, skin);
         if (semantic) {
           for (const [prop, value] of semantic) {
+            decls.set(prop, value);
+          }
+        }
+        // 状态圆点最后兜底：它原本是实色 + 同色柔光，上面两步都不会给它实色，
+        // 不补回来就会留成 ≈ 背景的透明淡色。
+        const statusDot = statusDotOverride(rule.selectorText, skin);
+        if (statusDot) {
+          for (const [prop, value] of statusDot) {
             decls.set(prop, value);
           }
         }

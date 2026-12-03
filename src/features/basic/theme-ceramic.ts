@@ -160,8 +160,8 @@ export function buildCeramicSkin(themeId: string): Skin {
       line: accent,
       lineSoft: lineSoftColor,
     },
-    // 呼吸灯的独立三档色（R52）：从当前主题的 --rp-cc-pulse-* 读取，
-    // 陶瓷白与星海各自在 refined-prun.css 里定义，互不串色。
+    // 呼吸灯的三档独立配色：各 token 主题在自己的 CSS 块里定义
+    // --rp-cc-pulse-*，因此同一套组装逻辑对陶瓷白、星海霓虹都成立。
     pulse: {
       success: token('--rp-cc-pulse-success'),
       secondary: token('--rp-cc-pulse-secondary'),
