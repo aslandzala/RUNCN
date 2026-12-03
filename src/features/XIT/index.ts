@@ -4,6 +4,7 @@ import './BINV/BINV';
 import './BMAT/BMAT';
 import './BPC/BPC';
 import './BSN/BSN';
+import './BSR/BSR';
 import './BURN/BURN';
 import './BURN/BURN_GEN';
 import './CALC';
