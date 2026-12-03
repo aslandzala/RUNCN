@@ -195,10 +195,9 @@ const namedGroups = computed<NamedGroup[]>(() => {
       over: maxJumps === undefined || maxJumps > limit.value,
     });
   }
-  out.sort((a, b) => {
-    const diff = b.bases.length - a.bases.length;
-    return diff !== 0 ? diff : a.name.localeCompare(b.name);
-  });
+  // 按组名稳定排序：之前按成员数排，移出一个基地整排就会重排，找起来乱。
+  // numeric 让 R2 排在 R10 前面，sensitivity: 'base' 让大小写不影响顺序。
+  out.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' }));
   return out;
 });
 
@@ -213,8 +212,24 @@ const singles = computed(() =>
 
 const nameDrafts = ref<Record<string, string>>({});
 
+/** 建议组的默认名：跳过已被占用的 R 编号，避免和已有分组撞名。 */
+function defaultName(index: number): string {
+  const used = new Set(namedGroups.value.map(x => x.name.toLowerCase()));
+  let seen = 0;
+  for (let i = 1; ; i++) {
+    const candidate = `R${i}`;
+    if (used.has(candidate.toLowerCase())) {
+      continue;
+    }
+    if (seen === index) {
+      return candidate;
+    }
+    seen++;
+  }
+}
+
 function nameDraftFor(index: number): string {
-  return nameDrafts.value[String(index)] ?? `R${index + 1}`;
+  return nameDrafts.value[String(index)] ?? defaultName(index);
 }
 
 function setNameDraft(index: number, value: string) {
