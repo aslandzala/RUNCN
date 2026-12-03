@@ -1,27 +1,27 @@
 <script setup lang="ts">
-// 基地就近分组：把「两两距离都不超过 N 跳」的基地聚成一组，当作一条航线的候选。
-//
-// 跳跃数复用 PSEARCH 的 BFS 距离表（routesStore 全量星图 + 在线网关），
-// 基地与产物读 userData / sitesStore，分组读写 BSN 用的 userData.baseGroups。
-//
-// 聚类用「全连接」口径而不是连通分量：组内任意两座基地都必须 ≤ 阈值。
-// 否则 A-B 3 跳、B-C 3 跳会把相隔 6 跳的 A、C 并进同一组，跑一条航线并不顺。
-//
-// 页面上半部是「建议组合」——只拿还没分组的基地算，命名后写入即成为正式分组；
-// 下半部是「已有分组」——直接读 userData.baseGroups，可重命名、并入别的组、逐基地移出。
+// 基地就近分组的界面：上半部「建议组合」只拿还没分组的基地算，命名后写入即成为正式分组；
+// 下半部「已有分组」直接读 userData.baseGroups，可重命名、并入别的组、逐基地移出。
+// 聚类、距离换算、分组读写全部在 ./jump-cluster，这里只管草稿状态与事件。
 import { computed, ref, watch } from 'vue';
 import SectionHeader from '@src/components/SectionHeader.vue';
 import Tooltip from '@src/components/Tooltip.vue';
-import { getEntityNameFromAddress } from '@src/infrastructure/prun-api/data/addresses';
-import { sitesStore } from '@src/infrastructure/prun-api/data/sites';
-import { routesStore } from '@src/infrastructure/fio/routes';
-import { userData } from '@src/store/user-data';
-import { setBaseGroups } from '@src/core/base-groups';
-import { jumpsFor, jumpsToSystem, systemOfPlanet, type Jumps } from '../PSEARCH/psearch-jumps';
+import {
+  CX_CODES,
+  addGroupTag,
+  bestCxJump,
+  clusterByJumps,
+  collectBases,
+  cxJumpOf,
+  describeNamedGroups,
+  removeGroupTag,
+  renameGroupTag,
+  suggestDefaultName,
+  writeClusterTag,
+  type BaseEntry,
+} from './jump-cluster';
 
 const DEFAULT_LIMIT = 3;
 const LIMIT_KEY = 'rp-bsr-jump-limit';
-const CX_CODES = ['AI1', 'CI1', 'IC1', 'NC1'] as const;
 
 function loadLimit(): number {
   const raw = Number(localStorage.getItem(LIMIT_KEY));
@@ -40,171 +40,13 @@ watch(limit, value => {
   localStorage.setItem(LIMIT_KEY, String(next));
 });
 
-interface BaseEntry {
-  siteId: string;
-  naturalId: string;
-  planetName: string;
-  alias: string;
-  products: string[];
-  groups: string[];
-  system: string;
-  jumps: Jumps | undefined;
-}
-
-interface Cluster {
-  bases: BaseEntry[];
-  maxJumps: number;
-}
-
-interface NamedGroup {
-  name: string;
-  bases: BaseEntry[];
-  maxJumps: number | undefined;
-  over: boolean;
-}
-
-const bases = computed<BaseEntry[]>(() => {
-  const out: BaseEntry[] = [];
-  for (const site of sitesStore.all.value ?? []) {
-    // AddressLine 的兜底变体上 entity 是可选的，逐级判空；取不到星球就跳过。
-    const naturalId = site.address.lines.find(x => x.type === 'PLANET')?.entity?.naturalId;
-    if (!naturalId) {
-      continue;
-    }
-    out.push({
-      siteId: site.siteId,
-      naturalId,
-      planetName: getEntityNameFromAddress(site.address) ?? naturalId,
-      alias: userData.baseAliases[site.siteId] ?? '',
-      products: userData.baseProducts[site.siteId] ?? [],
-      groups: userData.baseGroups[site.siteId] ?? [],
-      system: systemOfPlanet(naturalId),
-      jumps: jumpsFor(naturalId),
-    });
-  }
-  // 有别名的排前面（按别名），其余按自然 ID：聚类按这个顺序贪心，顺序稳定结果才稳定。
-  out.sort((a, b) => {
-    if (a.alias && b.alias) {
-      return a.alias.toLowerCase().localeCompare(b.alias.toLowerCase());
-    }
-    if (a.alias) {
-      return -1;
-    }
-    if (b.alias) {
-      return 1;
-    }
-    return a.naturalId.localeCompare(b.naturalId);
-  });
-  return out;
-});
-
-// 星系间距离是纯函数结果，按星图版本整体失效，省得每处调用各建一张 BFS 表。
-let distanceVersion = -1;
-const distanceCache = new Map<string, number | undefined>();
-
-function distance(a: BaseEntry, b: BaseEntry): number | undefined {
-  if (a.system === b.system) {
-    return 0;
-  }
-  if (distanceVersion !== routesStore.version) {
-    distanceCache.clear();
-    distanceVersion = routesStore.version;
-  }
-  const key = a.system < b.system ? `${a.system}|${b.system}` : `${b.system}|${a.system}`;
-  if (!distanceCache.has(key)) {
-    distanceCache.set(key, jumpsToSystem(a.naturalId, b.system));
-  }
-  return distanceCache.get(key);
-}
-
-/** 组内最远的一对跳数；有取不到距离的成员时返回 undefined。 */
-function maxPairwise(list: BaseEntry[]): number | undefined {
-  let max = 0;
-  for (let i = 0; i < list.length; i++) {
-    for (let j = i + 1; j < list.length; j++) {
-      const dist = distance(list[i], list[j]);
-      if (dist === undefined) {
-        return undefined;
-      }
-      if (dist > max) {
-        max = dist;
-      }
-    }
-  }
-  return max;
-}
-
-/**
- * 全连接贪心聚类：新成员必须与组内每一座都在阈值内；同样合格时选更紧的那组。
- * 传入列表的顺序决定结果，所以 bases 已按别名排序。
- */
-function cluster(list: BaseEntry[], threshold: number): Cluster[] {
-  const groups: Cluster[] = [];
-  for (const base of list) {
-    let target: Cluster | undefined;
-    let targetMax = Infinity;
-    for (const group of groups) {
-      let max = 0;
-      let usable = true;
-      for (const member of group.bases) {
-        const dist = distance(base, member);
-        if (dist === undefined) {
-          usable = false;
-          break;
-        }
-        if (dist > max) {
-          max = dist;
-        }
-      }
-      if (usable && max <= threshold && max < targetMax) {
-        target = group;
-        targetMax = max;
-      }
-    }
-    if (target) {
-      target.bases.push(base);
-      target.maxJumps = Math.max(target.maxJumps, targetMax);
-    } else {
-      groups.push({ bases: [base], maxJumps: 0 });
-    }
-  }
-  return groups;
-}
-
-/** 已有分组：按 userData.baseGroups 聚合，并校验组内是否真的在阈值内。 */
-const namedGroups = computed<NamedGroup[]>(() => {
-  const map = new Map<string, BaseEntry[]>();
-  for (const base of bases.value) {
-    for (const name of base.groups) {
-      const key = name.toLowerCase();
-      const list = map.get(key);
-      if (list) {
-        list.push(base);
-      } else {
-        map.set(key, [base]);
-      }
-    }
-  }
-  const out: NamedGroup[] = [];
-  for (const [key, list] of map) {
-    const maxJumps = maxPairwise(list);
-    out.push({
-      name: list[0].groups.find(x => x.toLowerCase() === key) ?? key,
-      bases: list,
-      maxJumps,
-      over: maxJumps === undefined || maxJumps > limit.value,
-    });
-  }
-  // 按组名稳定排序：之前按成员数排，移出一个基地整排就会重排，找起来乱。
-  // numeric 让 R2 排在 R10 前面，sensitivity: 'base' 让大小写不影响顺序。
-  out.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' }));
-  return out;
-});
+const bases = computed(() => collectBases());
+const namedGroups = computed(() => describeNamedGroups(bases.value, limit.value));
 
 /** 还没进任何分组的基地才参与「建议组合」。 */
 const ungrouped = computed(() => bases.value.filter(x => x.groups.length === 0));
 
-const clustered = computed(() => cluster(ungrouped.value, limit.value));
+const clustered = computed(() => clusterByJumps(ungrouped.value, limit.value));
 const suggestions = computed(() => clustered.value.filter(x => x.bases.length > 1));
 const singles = computed(() =>
   clustered.value.filter(x => x.bases.length === 1).flatMap(x => x.bases),
@@ -214,18 +56,10 @@ const nameDrafts = ref<Record<string, string>>({});
 
 /** 建议组的默认名：跳过已被占用的 R 编号，避免和已有分组撞名。 */
 function defaultName(index: number): string {
-  const used = new Set(namedGroups.value.map(x => x.name.toLowerCase()));
-  let seen = 0;
-  for (let i = 1; ; i++) {
-    const candidate = `R${i}`;
-    if (used.has(candidate.toLowerCase())) {
-      continue;
-    }
-    if (seen === index) {
-      return candidate;
-    }
-    seen++;
-  }
+  return suggestDefaultName(
+    namedGroups.value.map(x => x.name),
+    index,
+  );
 }
 
 function nameDraftFor(index: number): string {
@@ -238,52 +72,22 @@ function setNameDraft(index: number, value: string) {
 
 /** 把某组基地写成新的分组名：追加到这些基地的分组里，不动它们已有的其它分组。 */
 function applyCluster(list: BaseEntry[], name: string) {
-  const tag = name.trim();
-  if (tag === '') {
-    return;
-  }
-  for (const base of list) {
-    if (base.groups.some(x => x.toLowerCase() === tag.toLowerCase())) {
-      continue;
-    }
-    setBaseGroups(base.siteId, [...base.groups, tag]);
-  }
+  writeClusterTag(list, name);
 }
 
 /** 把 base 加进某个已有分组。 */
 function addToGroup(base: BaseEntry, name: string) {
-  if (name === '') {
-    return;
-  }
-  if (base.groups.some(x => x.toLowerCase() === name.toLowerCase())) {
-    return;
-  }
-  setBaseGroups(base.siteId, [...base.groups, name]);
+  addGroupTag(base, name);
 }
 
 /** 把 base 从某个分组里移出（它的其它分组保留）。 */
 function removeFromGroup(base: BaseEntry, name: string) {
-  setBaseGroups(
-    base.siteId,
-    base.groups.filter(x => x.toLowerCase() !== name.toLowerCase()),
-  );
+  removeGroupTag(base, name);
 }
 
 /** 重命名 / 并入：把 from 这个名字整体换成 to（同一个基地上会去重）。 */
 function rewriteGroup(from: string, to: string) {
-  const tag = to.trim();
-  if (tag === '' || tag.toLowerCase() === from.toLowerCase()) {
-    return;
-  }
-  for (const base of bases.value) {
-    if (!base.groups.some(x => x.toLowerCase() === from.toLowerCase())) {
-      continue;
-    }
-    setBaseGroups(
-      base.siteId,
-      base.groups.map(x => (x.toLowerCase() === from.toLowerCase() ? tag : x)),
-    );
-  }
+  renameGroupTag(bases.value, from, to);
 }
 
 const renameDrafts = ref<Record<string, string>>({});
@@ -305,18 +109,6 @@ function commitRename(name: string) {
   const copy = { ...renameDrafts.value };
   delete copy[name];
   renameDrafts.value = copy;
-}
-
-/** 组内到交易所最近的那一个，用来提示这条航线更适合卖给谁。 */
-function bestJump(base: BaseEntry): number | undefined {
-  if (!base.jumps) {
-    return undefined;
-  }
-  return Math.min(...CX_CODES.map(code => base.jumps![code]));
-}
-
-function jumpOf(base: BaseEntry, code: (typeof CX_CODES)[number]): number | undefined {
-  return base.jumps?.[code];
 }
 
 function onPickGroup(base: BaseEntry, event: Event) {
@@ -423,11 +215,11 @@ const writeHint =
             :key="code"
             :class="[
               $style.jump,
-              jumpOf(base, code) !== undefined && jumpOf(base, code) === bestJump(base)
+              cxJumpOf(base, code) !== undefined && cxJumpOf(base, code) === bestCxJump(base)
                 ? $style.jumpBest
                 : undefined,
             ]">
-            {{ jumpOf(base, code) ?? '–' }}
+            {{ cxJumpOf(base, code) ?? '–' }}
           </td>
           <td :class="$style.actions">
             <select
@@ -481,11 +273,11 @@ const writeHint =
               :key="code"
               :class="[
                 $style.jump,
-                jumpOf(base, code) !== undefined && jumpOf(base, code) === bestJump(base)
+                cxJumpOf(base, code) !== undefined && cxJumpOf(base, code) === bestCxJump(base)
                   ? $style.jumpBest
                   : undefined,
               ]">
-              {{ jumpOf(base, code) ?? '–' }}
+              {{ cxJumpOf(base, code) ?? '–' }}
             </td>
             <td :class="$style.actions">
               <select
@@ -574,11 +366,11 @@ const writeHint =
             :key="code"
             :class="[
               $style.jump,
-              jumpOf(base, code) !== undefined && jumpOf(base, code) === bestJump(base)
+              cxJumpOf(base, code) !== undefined && cxJumpOf(base, code) === bestCxJump(base)
                 ? $style.jumpBest
                 : undefined,
             ]">
-            {{ jumpOf(base, code) ?? '–' }}
+            {{ cxJumpOf(base, code) ?? '–' }}
           </td>
           <td :class="$style.actions">
             <button
