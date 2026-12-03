@@ -364,19 +364,29 @@ html.refined-prun [data-rp-fx-hidden] {
 }
 
 /* 左侧原生列很宽（标签 140px + 输入框吃掉整行），把宽度让给右侧盘口：
-   标签收窄到 88px，输入框固定 124px。输入框紧贴标签右侧，行内不留空白，
+   标签收窄到 96px，输入框固定 124px。输入框紧贴标签右侧，行内不留空白，
    左侧整列于是按内容宽度收窄（表单本身不再拉伸，见 fxpo-order-book.ts 的 flex 设置）。 */
 html.refined-prun form[class*='ForExPlaceOrderForm__form'] > * > label {
-  width: 88px !important;
-  min-width: 88px !important;
+  width: 96px !important;
+  min-width: 96px !important;
 }
 
 html.refined-prun
   form[class*='ForExPlaceOrderForm__form']
-  > *:not(:has(button))
+  > *:not([class*='forms__cmd'])
   > [class*='FormComponent__input'] {
   flex: 0 0 124px !important;
   max-width: 124px !important;
+}
+
+/* 原生输入框内层是写死的 179px：容器收窄后它会向左溢出，压住左侧标签（这就是错位的来源）。
+   这里把内层的宽度交回容器，输入框才真的按 124px 显示。 */
+html.refined-prun form[class*='ForExPlaceOrderForm__form'] [class*='FormComponent__input'] > *,
+html.refined-prun form[class*='ForExPlaceOrderForm__form'] [class*='FormComponent__input'] input {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  box-sizing: border-box;
 }
 
 /* 发布订单那一行现在是两颗买入/卖出按钮：左侧「发布订单」标签没有信息量，去掉；
