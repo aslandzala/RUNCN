@@ -346,7 +346,6 @@ const writeHint =
 </script>
 
 <template>
-  <SectionHeader>基地就近分组</SectionHeader>
   <div :class="$style.toolbar">
     <span :class="$style.badge">基地 {{ bases.length }}</span>
     <span :class="$style.badge">已分组 {{ bases.length - ungrouped.length }}</span>
