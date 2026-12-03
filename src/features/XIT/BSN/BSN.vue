@@ -22,7 +22,6 @@ import {
   collectBases,
   cxJumpOf,
   describeNamedGroups,
-  removeGroupTag,
   renameGroupTag,
   suggestDefaultName,
   writeClusterTag,
@@ -102,8 +101,7 @@ interface SectionRow {
   suggestIndex: number;
 }
 
-type TableRow =
-  { kind: 'section'; section: SectionRow } | { kind: 'base'; base: BaseEntry; group: string };
+type TableRow = { kind: 'section'; section: SectionRow } | { kind: 'base'; base: BaseEntry };
 
 const namedGroups = computed(() => describeNamedGroups(baseRows.value, limit.value));
 
@@ -136,7 +134,7 @@ const tableRows = computed<TableRow[]>(() => {
       },
     });
     for (const base of members) {
-      out.push({ kind: 'base', base, group: group.name });
+      out.push({ kind: 'base', base });
     }
   }
 
@@ -170,7 +168,7 @@ const tableRows = computed<TableRow[]>(() => {
     });
     suggestIndex++;
     for (const base of members) {
-      out.push({ kind: 'base', base, group: '' });
+      out.push({ kind: 'base', base });
     }
   }
 
@@ -191,7 +189,7 @@ const tableRows = computed<TableRow[]>(() => {
       },
     });
     for (const base of singleMembers) {
-      out.push({ kind: 'base', base, group: '' });
+      out.push({ kind: 'base', base });
     }
   }
   return out;
@@ -241,10 +239,6 @@ function commitRename(name: string) {
   const copy = { ...renameDrafts.value };
   delete copy[name];
   renameDrafts.value = copy;
-}
-
-function onRemoveFromGroup(base: BaseEntry, group: string) {
-  removeGroupTag(base, group);
 }
 
 // 有内容才渲染「清除」：原来每行一个红色按钮，30 行就是 30 个红块。
@@ -472,35 +466,33 @@ function resetFilters() {
     <!-- 九列：前四列逐基地编辑，中间四列是到各交易所的跳数，最后一列是操作。
          列宽写死百分比，节头行与数据行共用一个 colgroup，边界天生对齐。 -->
     <colgroup>
-      <col style="width: 16%" />
-      <col style="width: 19%" />
-      <col style="width: 16%" />
-      <col style="width: 19%" />
-      <col style="width: 4%" />
-      <col style="width: 4%" />
-      <col style="width: 4%" />
-      <col style="width: 4%" />
-      <col style="width: 14%" />
+      <col style="width: 17.5%" />
+      <col style="width: 20.8%" />
+      <col style="width: 17.5%" />
+      <col style="width: 20.8%" />
+      <col style="width: 4.375%" />
+      <col style="width: 4.375%" />
+      <col style="width: 4.375%" />
+      <col style="width: 4.375%" />
+      <col style="width: 6%" />
     </colgroup>
     <thead>
       <tr>
         <th>别名</th>
         <th>
-          产物
+          <span>产物</span>
           <Tooltip position="bottom" :max-width="280" :tooltip="productsHint" />
         </th>
         <th>
-          分组
+          <span>分组</span>
           <Tooltip position="bottom" :max-width="280" :tooltip="groupsHint" />
         </th>
         <th>基地</th>
         <th v-for="code in CX_CODES" :key="code" :class="$style.jumpHead">
-          {{ code }}
-          <Tooltip
-            v-if="code === CX_CODES[0]"
-            position="bottom"
-            :max-width="300"
-            :tooltip="jumpHint" />
+          <span v-if="code === CX_CODES[0]" :class="$style.hintLeft">
+            <Tooltip position="bottom" :max-width="300" :tooltip="jumpHint" />
+          </span>
+          <span>{{ code }}</span>
         </th>
         <th />
       </tr>
@@ -626,15 +618,6 @@ function resetFilters() {
             {{ cxJumpOf(row.base, code) ?? '–' }}
           </td>
           <td :class="$style.actionCell">
-            <button
-              v-if="row.group !== ''"
-              type="button"
-              :class="$style.rowAction"
-              :title="`把 ${row.base.planetName} 移出 ${row.group}`"
-              @mousedown.prevent
-              @click="onRemoveFromGroup(row.base, row.group)">
-              移出
-            </button>
             <button
               v-if="hasContent(row.base)"
               type="button"
@@ -956,7 +939,16 @@ function resetFilters() {
 
 /* ── 跳数列：右对齐 + 等宽数字，最近交易所加粗 ── */
 .table .jumpHead {
+  position: relative;
   text-align: right;
+}
+
+/* 跳数的说明图标挂在 AI1 列左边界外侧：放进列里会把 AI1 挤得和 CI1/IC1/NC1 不齐。 */
+.hintLeft {
+  position: absolute;
+  right: 100%;
+  top: 1px;
+  line-height: 1;
 }
 
 .table .jump {
@@ -968,24 +960,5 @@ function resetFilters() {
 .jumpBest {
   opacity: 1;
   font-weight: 600;
-}
-
-/* 行内的「移出」：比「清除」淡一档，两者并排但不抢眼。 */
-.rowAction {
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  font: inherit;
-  font-size: 11px;
-  line-height: 1.2;
-  padding: 1px 3px;
-  border-radius: 2px;
-  white-space: nowrap;
-  opacity: 0.62;
-}
-
-.rowAction:hover {
-  opacity: 1;
-  background: rgba(128, 128, 128, 0.16);
 }
 </style>
