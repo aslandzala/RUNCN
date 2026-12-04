@@ -8,7 +8,8 @@
     "storage"
   ],
   "host_permissions": [
-    "https://apex.prosperousuniverse.com/"
+    "https://apex.prosperousuniverse.com/",
+    "https://api.fnar.net/*"
   ],
   "action": {
     "default_icon": {

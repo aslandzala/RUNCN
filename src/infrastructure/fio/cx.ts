@@ -95,6 +95,42 @@ function mergePriceSources(snapshot: PriceSource | undefined, live: PriceSource 
   return [...map.values()];
 }
 
+/**
+ * Overlay VWAP7D / VWAP30D computed by the background worker from FIO's 30-day
+ * daily candles. The static snapshot can stall for days; freshly computed
+ * values are authoritative. Falls back to snapshot values when absent.
+ */
+function mergeComputedVwap(list: TickerPriceInfo[]) {
+  const entries = config.vwap?.entries;
+  if (entries === undefined || entries.length === 0) {
+    return list;
+  }
+  const computed = new Map<string, TickerPriceInfo>();
+  for (const entry of entries) {
+    computed.set(`${entry.ExchangeCode}|${entry.MaterialTicker}`, {
+      MaterialTicker: entry.MaterialTicker,
+      ExchangeCode: entry.ExchangeCode,
+      VWAP7D: entry.VWAP7D,
+      Traded7D: entry.Traded7D,
+      VWAP30D: entry.VWAP30D,
+      Traded30D: entry.Traded30D,
+    });
+  }
+  return list.map(info => {
+    const overlay = computed.get(sourceKey(info));
+    if (overlay === undefined) {
+      return info;
+    }
+    return {
+      ...info,
+      VWAP7D: overlay.VWAP7D ?? info.VWAP7D,
+      Traded7D: overlay.Traded7D ?? info.Traded7D,
+      VWAP30D: overlay.VWAP30D ?? info.VWAP30D,
+      Traded30D: overlay.Traded30D ?? info.Traded30D,
+    };
+  });
+}
+
 export async function fetchPrices() {
   setTimeout(fetchPrices, updateInterval);
 
@@ -108,7 +144,7 @@ export async function fetchPrices() {
     if (live === undefined && snapshot === undefined) {
       throw new Error('all price sources failed');
     }
-    const tickersInfo = mergePriceSources(snapshot, live);
+    const tickersInfo = mergeComputedVwap(mergePriceSources(snapshot, live));
 
     const prices = new Map<string, CXPriceInfo>();
     const tickers = new Set<string>();

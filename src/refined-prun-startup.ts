@@ -6,6 +6,7 @@ import {
 } from './infrastructure/storage/ipc-host';
 import { needsStartupMarker } from './features/basic/theme-registry';
 import { applyThemeAppearance } from './features/basic/theme-appearance';
+import { ensureVwapCache, readVwapCache } from './infrastructure/fio/vwap-cache';
 
 // Sentinel the page script can recognise as an encrypted value rather
 // than a real API key. The real encrypted payload follows after the
@@ -31,6 +32,10 @@ async function startup() {
     return;
   }
   const ipcNonce = generateIpcNonce();
+  // Kick off a VWAP refresh from FIO's 30-day candles. The first page load
+  // may still see the snapshot fallback; fresh values land in storage and
+  // are injected on the next load.
+  void ensureVwapCache();
   let userData: unknown;
   let userDataLoadFailed = false;
   let userDataLoadError: string | undefined;
@@ -101,6 +106,9 @@ async function startup() {
   // privileged operations to run in an extension-origin context instead of
   // the page's MAIN world, which is a larger architectural change than this
   // fix can carry.
+  // VWAP computed from FIO's 30-day daily candles. Optional: the page falls
+  // back to snapshot history when the cache is absent.
+  const vwap = await readVwapCache();
   const config: RefinedPrunConfig & { ipcNonce: string } = {
     userData,
     userDataLoadFailed,
@@ -108,6 +116,7 @@ async function startup() {
     secretsLoadFailed,
     ipcNonce,
     version: chrome.runtime.getManifest().version,
+    vwap,
     url: {
       manifest: chrome.runtime.getURL('manifest.json'),
       allplanets: chrome.runtime.getURL('json/fallback-fio-responses/allplanets.json'),
