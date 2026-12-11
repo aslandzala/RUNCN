@@ -14,7 +14,7 @@
     "verify:ci": "node scripts/run-ci-checks.mjs",
     "verify:themes": "node scripts/verify-theme-palette.mjs",
     "build": "pnpm run clean && pnpm run compile && vite build && vite build --config vite.content.config.mts && node scripts/build-firefox.mjs",
-    "clean": "rimraf dist",
+    "clean": "node -e \"const p=require('node:path'),o=require('node:os'),f=require('node:fs');f.rmSync(p.join(o.homedir(),'.runcn-build'),{recursive:true,force:true})\"",
     "dev": "cross-env NODE_ENV=development vite build --config vite.content.config.mts --mode development && vite build -w --mode development",
     "fix": "pnpm exec eslint ./ --fix --concurrency auto",
     "lint": "pnpm exec eslint --concurrency auto",

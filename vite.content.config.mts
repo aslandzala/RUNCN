@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import { resolve } from 'path';
+import { homedir } from 'os';
 
 // Separate build for content scripts. They must be self-contained IIFE
 // files because Manifest V3 content scripts load as classic scripts,
@@ -7,7 +8,12 @@ import { resolve } from 'path';
 // by vite.config.mts as an ES module and injected via <script type="module">.
 
 const srcDir = resolve(__dirname, 'src');
-const outDir = resolve(__dirname, 'dist');
+// 与 vite.config.mts 保持同一输出目录（Windows 本地走工作区外，CI 用项目内 dist）。
+const outDir =
+  process.env.RUNCN_OUT_DIR ??
+  (process.platform === 'win32'
+    ? resolve(homedir(), '.runcn-build', 'refined-prun')
+    : resolve(__dirname, 'dist'));
 
 export default defineConfig({
   resolve: {

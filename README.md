@@ -84,7 +84,9 @@ pnpm install
 pnpm build
 ```
 
-构建产物位于 `dist` 目录。
+构建产物默认输出到 `~/.runcn-build/refined-prun`（Windows 本地开发），避免数万个构建
+chunk 落在项目目录里被文件快照反复备份。CI 环境仍输出到项目内 `dist/`。
+可用环境变量 `RUNCN_OUT_DIR` 覆盖输出目录。
 
 ## 致谢
 

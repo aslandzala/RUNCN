@@ -14,10 +14,16 @@ import {
 } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { homedir } from 'os';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, '..');
-const srcDist = join(root, 'dist');
+// Chrome 产物目录，需与 vite.config.mts 的 outDir 保持一致。
+const srcDist =
+  process.env.RUNCN_OUT_DIR ??
+  (process.platform === 'win32'
+    ? join(homedir(), '.runcn-build', 'refined-prun')
+    : join(root, 'dist'));
 const outDir = join(root, 'dist-firefox');
 const publicDir = join(root, 'public');
 
@@ -36,7 +42,7 @@ function copyDirContents(src, dst, ignore = new Set()) {
 }
 
 if (!existsSync(srcDist)) {
-  console.error('dist/ not found. Run `pnpm run build` first.');
+  console.error(`${srcDist} not found. Run \`pnpm run build\` first.`);
   process.exit(1);
 }
 

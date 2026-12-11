@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import { resolve } from 'path';
+import { homedir } from 'os';
 import libAssetsPlugin from '@laynezh/vite-plugin-lib-assets';
 import vue from '@vitejs/plugin-vue';
 import vueJsx from '@vitejs/plugin-vue-jsx';
@@ -26,7 +27,14 @@ const noise = new Set([
   'built',
 ]);
 
-const outDir = resolve(__dirname, 'dist');
+// 构建产物默认落在工作区外的 ~/.runcn-build/refined-prun（Windows 本地开发），
+// 避免几万个 chunk 被编辑器/工具链的文件快照反复备份拖爆磁盘。
+// CI（Linux）仍输出到项目内 dist/，release.yml 按相对路径取产物。
+const outDir =
+  process.env.RUNCN_OUT_DIR ??
+  (process.platform === 'win32'
+    ? resolve(homedir(), '.runcn-build', 'refined-prun')
+    : resolve(__dirname, 'dist'));
 
 // 版本号按「年.月.日」（Asia/Shanghai）生成，与 Release tag 同格式；同一天多次
 // 发版由 CI 追加 .1/.2/…。public/manifest.json 只是源码占位，真正写进
